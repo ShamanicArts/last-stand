@@ -9,6 +9,7 @@ import { buildModel } from './models/index';
 import { reachOf, readyHulls, type Reach } from './models/hulls';
 import { groundHeight } from '../world/ground';
 import { resolveWorld } from '../world/collision';
+import { beginFoeGridBatch, clearFoeGrid, endFoeGridBatch, trackFoeGridRemove, trackFoeGridStep } from '../world/foeGrid';
 import { trampleProps } from '../world/destructible';
 import { AI, fx, lured } from './enemyAI';
 import { carrying, flown, HAND_OFF, placeBefore, throwOf, tipOf, tossOf, type Carry, type Toss } from './carry';
@@ -915,13 +916,26 @@ function sharedAura(color: number): UnlitMaterial {
 
 export function updateEnemies(dt: number): void {
   const list = G.enemies;
-  for (let i = list.length - 1; i >= 0; i--) {
-    const e = list[i];
-    if (!e.update(dt)) { e.dispose(); list.splice(i, 1); }
+  beginFoeGridBatch(list);
+  try {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const e = list[i];
+      const ox = e.pos.x, oz = e.pos.z;
+      if (!e.update(dt)) {
+        e.dispose();
+        list.splice(i, 1);
+        trackFoeGridRemove();
+      } else {
+        trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
+      }
+    }
+  } finally {
+    endFoeGridBatch();
   }
 }
 
 export function clearEnemies(): void {
   for (const e of G.enemies) e.dispose();
   G.enemies.length = 0;
+  clearFoeGrid();
 }

@@ -2,6 +2,7 @@
 import { Geometry, Mat4, Vec3 } from '../engine/api/index.ts';
 import { G } from '../state';
 import { FOE_SPACE } from '../data/balance';
+import { separateFoeGrid } from './foeGrid';
 import { groundHeight } from './ground';
 import { state as props, type Prop } from './destructible';
 import { placeBefore, stackBefore } from '../entities/carry';
@@ -221,28 +222,6 @@ function holdOffBoss(boss: Enemy, p: Player): void {
  *  no foe pushes it aside. */
 const stands = (e: Enemy): boolean => (e.guard && !!e.def.asGuard?.stands) || e.rooted > 0;
 
-/** The foe at `i` and each after it in `list` it overlaps pushed apart, by their masses (`moves`: which may be). */
-function pushApartFrom(list: Enemy[], i: number, moves: (e: Enemy) => boolean): void {
-  const a = list[i];
-  // (a foe thrown through the air flies over the others and the players; one under the floor meets none of them)
-  if (!a.alive || a.spawning || a.tossed || a.buried || a.standIn) return;
-  for (let j = i + 1; j < list.length; j++) {
-    const b = list[j];
-    if (!b.alive || b.spawning || b.tossed || b.buried || b.standIn || (!moves(a) && !moves(b))) continue;
-    const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z;
-    const min = a.radius + b.radius;
-    const d2 = dx * dx + dz * dz;
-    if (d2 < min * min && d2 > 1e-6) {
-      const d = Math.sqrt(d2), push = (min - d) * 0.5;
-      const shared = b.mass / (a.mass + b.mass);
-      // (an encounter's guard that stands where it rose, `asGuard.stands`: the other gives way all of it)
-      const wa = !moves(b) || stands(b) ? 1 : !moves(a) || stands(a) ? 0 : shared, wb = 1 - wa;
-      a.pos.x -= (dx / d) * push * wa * 2; a.pos.z -= (dz / d) * push * wa * 2;
-      b.pos.x += (dx / d) * push * wb * 2; b.pos.z += (dz / d) * push * wb * 2;
-    }
-  }
-}
-
 /** A co-op guest's copy its own game places (its own hero's charge swept it up), not the host's reports. */
 const placedHere = (e: Enemy): boolean => e.carried !== null || e.ownFor >= 0;
 
@@ -261,15 +240,12 @@ export function separateEnemies(ownOnly = false): void {
   }
   // (the bodies pushed apart more than once a frame, `FOE_SPACE.passes`: once, each pair pushed apart left the next
   // pressed into another, and a pack closing on one spot stood heaped there, half inside each other)
-  for (let pass = 1; pass < FOE_SPACE.passes; pass++) {
-    for (let i = 0; i < list.length; i++) pushApartFrom(list, i, moves);
-  }
+  separateFoeGrid(list, FOE_SPACE.passes, ownOnly, placedHere, stands);
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
     // (a foe thrown through the air flies over the others and the players; one under the floor meets none of them)
     // (a hero's stand-in is placed where his hero is, pushed by nothing: entities/rival.ts)
     if (!a.alive || a.spawning || a.tossed || a.buried || a.standIn) continue;
-    pushApartFrom(list, i, moves);
     if (a.boss && !a.carried) {
       for (const p of G.players) holdOffBoss(a, p);
       continue;
