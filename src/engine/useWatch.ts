@@ -11,7 +11,7 @@
 import { TUNE } from './globals';
 
 /** the frames everything in use is looked at over, whatever changed */
-const SWEEP_FRAMES = 30;
+const SWEEP_FRAMES = 60;
 
 /** What a watch needs to know of what it watches. */
 export interface WatchRules<Owner, Part> {

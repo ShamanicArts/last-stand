@@ -201,10 +201,16 @@ function kitLook(kit: KitLooks, material: LitMaterial): RustLook {
       now[2] = itemGlowUniforms.version;
       const sway = fur();
       now[3] = sway ? sway.time.value : 0;
-      if (sway) sway.lag.value.toArray(now, 4);
-      kit.aura.value.toArray(now, 7);
-      kit.shade.value.toArray(now, 10);
-      kit.hair.value.toArray(now, 14);
+      if (sway) {
+        const lag = sway.lag.value;
+        now[4] = lag.x; now[5] = lag.y; now[6] = lag.z;
+      }
+      const aura = kit.aura.value;
+      now[7] = aura.r; now[8] = aura.g; now[9] = aura.b;
+      const shade = kit.shade.value;
+      now[10] = shade.x; now[11] = shade.y; now[12] = shade.z; now[13] = shade.w;
+      const hair = kit.hair.value;
+      now[14] = hair.x; now[15] = hair.y; now[16] = hair.z;
       let first = -1;
       for (let at = 0; at < now.length; at++) {
         if (now[at] !== was[at]) {
