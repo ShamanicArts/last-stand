@@ -394,10 +394,11 @@ export class Bow {
     const serve = shapes.cylinder(0.0031, 0.0031, SERVE, 8).translate(0, SERVE / 2, 0);
     this.servings = [0, 1].map(() => add(serve, m.serving, false, 'serving'));
     this.held = add(shapes.cylinder(0.0031, 0.0031, 1, 8, 1, true).translate(0, 0.5, 0), m.serving, false, 'serving');
+    this.held.userData.drawsAlone = true;
     this.bead = add(shapes.sphere(0.0042, 10, 8), m.brass, false, 'bead');
     const tuft = merged([0, 1, 2, 3].map((i) => shapes.icosahedron(0.0085 - i * 0.0009, 1).scale(1, 1.5, 1).translate(Math.sin(i * 2.1) * 0.004, (i - 1.5) * 0.007, Math.cos(i * 2.1) * 0.004)));
     this.silencers = [0, 1].map(() => add(tuft, m.yarn, false, 'silencer'));
-    for (let i = 0; i < 5; i++) { const a = add(arrowGeometry(), m.arrow, true, 'arrow'); a.castShadow = false; a.visible = false; this.arrows.push(a); }
+    for (let i = 0; i < 5; i++) { const a = add(arrowGeometry(), m.arrow, true, 'arrow'); a.castShadow = false; a.visible = false; a.userData.drawsAlone = true; this.arrows.push(a); }
     this.set(0);
   }
 

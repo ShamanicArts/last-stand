@@ -172,8 +172,10 @@ function holdStill(p: Player, held: boolean): void {
     stillOf.delete(p);
     for (const o of had) o.matrixAutoUpdate = true;
     heldOf.delete(p);
+    p.heroAsOne.resume();
     return;
   }
+  p.heroAsOne.pause();
   // (his world matrices made too, whatever the last frame drawn with him in the scene left: its render leaves a hidden
   // part out of them, `matricesOfShownOnly` in core/renderer.ts, and a hero who left the hall of heroes hidden, still
   // warming, was held where its room had him, on the village's fountain: from play on a slow first visit, the

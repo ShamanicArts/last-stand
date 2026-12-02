@@ -8,7 +8,7 @@ import { HANDED } from './pipelinesAside';
 /** A picture handed to the engine, and how many textures' entries hold it. */
 interface Handed { id: number; users: number; ways: Map<string, Handed>; way: string }
 
-interface TextureEntry { id: number; version: number; width: number; handed: Handed | null }
+interface TextureEntry { id: number; version: number; width: number; handed: Handed | null; dispose?: () => void }
 
 /** How wide a map's picture is now. The game hands a map out on a blank canvas a pixel wide while a worker makes
  *  it, and paints it as it comes with no word to the texture (core/textures.ts `paint`: three reads a canvas at
@@ -34,6 +34,7 @@ export class Maps {
   private given = 0;
   private givenAt = new Map<number, number>();
   private canvas2d: CanvasRenderingContext2D | null = null;
+  private forgetGen = 0;
 
   constructor(private core: Core) {}
 
@@ -52,6 +53,7 @@ export class Maps {
 
   /** What's kept of the maps handed over forgotten: the next frame hands each over again. */
   forget(): void {
+    this.forgetGen++;
     this.textures = new WeakMap();
     this.handed = new WeakMap();
     this.cutOuts = new Map();
@@ -113,7 +115,9 @@ export class Maps {
     const before = ways?.get(way);
     if (before && TUNE.mapsShared) {
       before.users++;
-      this.textures.set(texture, { id: before.id, version: texture.version, width, handed: before });
+      const next: TextureEntry = { id: before.id, version: texture.version, width, handed: before, dispose: entry?.dispose };
+      this.textures.set(texture, next);
+      this.bindDispose(texture, next);
       return before.id;
     }
     let id = copied ? core.engine.add_texture_from(texture.image as object, srgb, texture.flipY) : 0;
@@ -131,9 +135,36 @@ export class Maps {
     }
     const handed = ways && id ? { id, users: 1, ways, way } : null;
     if (handed) ways!.set(way, handed);
-    this.textures.set(texture, { id, version: texture.version, width, handed });
+    const next: TextureEntry = { id, version: texture.version, width, handed, dispose: entry?.dispose };
+    this.textures.set(texture, next);
+    this.bindDispose(texture, next);
     core.freshViews();
     return id;
+  }
+
+  /** Releases `texture`'s engine handle (or shared ref-count) when `texture.dispose()` runs. */
+  private bindDispose(texture: Texture, entry: TextureEntry): void {
+    if (entry.dispose) return;
+    const gen = this.forgetGen, core = this.core;
+    entry.dispose = texture.onDispose(() => {
+      if (this.forgetGen !== gen || core.tape) return;
+      const held = this.textures.get(texture);
+      if (!held) return;
+      this.textures.delete(texture);
+      const handed = held.handed;
+      if (handed) {
+        if (--handed.users > 0) {
+          held.dispose?.();
+          return;
+        }
+        if (handed.ways.get(handed.way) === handed) handed.ways.delete(handed.way);
+      }
+      if (held.id) {
+        core.engine.drop_texture(held.id);
+        core.held.textures--;
+      }
+      held.dispose?.();
+    });
   }
 
   /** The ways `image` has been handed over, by how it's read. */

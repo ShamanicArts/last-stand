@@ -755,6 +755,7 @@ export class Sculpt {
       }
       made.push(g);
       const mesh = new Mesh(g, mat);
+      mesh.userData.sculpted = true;
       mesh.castShadow = !this.noShadow.has(mat) && g.boundingSphere!.radius > SHADOW_MIN;
       mesh.receiveShadow = true;
       parent.add(mesh);

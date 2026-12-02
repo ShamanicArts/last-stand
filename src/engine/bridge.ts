@@ -19,6 +19,7 @@ import { Ahead } from './ahead';
 import { LampShadows } from './lampShadows';
 import { AHEAD } from './pipelinesAside';
 import { G } from '../state';
+import { syncHeroesAsOne } from '../entities/models/heroAsOne';
 import { lampShadowsAllowed } from '../core/lamps';
 import { LightCache } from './lightCache';
 import { GLOBALS, PLAIN_GRADE, TUNE, shadowSizeOf, writeGlobals, type Grade } from './globals';
@@ -215,6 +216,7 @@ export class Bridge {
     core.count = core.boneFloats = 0;
     core.skipped.clear();
     stats.newMeshes = stats.movedMeshes = stats.newTextures = stats.newMaterials = stats.arms = 0;
+    if (world === G.scene) syncHeroesAsOne(camera.position);
     this.stage.show(world);
     this.draws.begin({ camera, arms: grade.arms ?? null, grade });
     this.lit.begin();

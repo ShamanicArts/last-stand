@@ -13,4 +13,7 @@ export const holderAsOne: typeof Real.holderAsOne = () => null;
 export const drawnAsOne: typeof Real.drawnAsOne = () => false;
 export const meshesAsOne: typeof Real.meshesAsOne = () => [];
 export const leaveAsOne: typeof Real.leaveAsOne = () => undefined;
+export const markBodyShadowsDirty: typeof Real.markBodyShadowsDirty = () => undefined;
+export const bodyShadowGen: typeof Real.bodyShadowGen = () => 0;
+export const shadowOnlyMaterial = (() => null) as unknown as typeof Real.shadowOnlyMaterial;
 export type { AsOne } from '../../../../entities/models/bodyAsOne';

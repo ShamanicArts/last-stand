@@ -642,7 +642,7 @@ export function* rangerSteps(look: HeadSpec = headFor('ranger')): ModelSteps {
   const held = new Node(); held.visible = false; held.name = 'heldArrow'; j.handR.add(held);
   const pieces = arrowPieces(), heldArrows = [0, 1, 2, 3, 4].map(() => {
     const g = new Node(), shaft = new Mesh(pieces.shaft, fletched), head = new Mesh(pieces.head, fletched);
-    for (const m of [new Mesh(pieces.rear, fletched), shaft, head]) { m.castShadow = false; g.add(m); }
+    for (const m of [new Mesh(pieces.rear, fletched), shaft, head]) { m.castShadow = false; m.userData.drawsAlone = true; g.add(m); }
     held.add(g);
     return { g, shaft, head };
   });

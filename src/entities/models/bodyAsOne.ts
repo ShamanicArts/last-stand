@@ -76,6 +76,7 @@ interface Drawn {
 /** Incremented when piece-level shadow casting changes (e.g. quality level change in `core/quality.ts`). */
 let shadowGen = 0;
 export function markBodyShadowsDirty(): void { shadowGen++; }
+export function bodyShadowGen(): number { return shadowGen; }
 
 /** A body drawn as one as the engine's nodes take it (`engine/bodies.ts`): its meshes, its joints (the skeleton's
  *  bones, in its order) and how far from its root it reaches. */

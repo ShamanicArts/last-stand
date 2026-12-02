@@ -7,6 +7,7 @@ import {
   InstancedMesh, Mat4, Mesh, Node, PerspectiveCamera, PointLight, SkinnedMesh, Sphere, Vec3,
 } from './api/index.ts';
 import { lampList, LAMPS_MOST } from '../core/lamps';
+import { heroCastersOf } from '../entities/models/heroAsOne';
 import type { Core } from './core';
 import { GLOBALS, projectionOf, TUNE } from './globals';
 
@@ -149,11 +150,15 @@ export class LampShadows {
       // angles, his gear in the air)
       core.frame++;
       for (const mover of movers) {
+        if (!mover.visible) continue;
         // (what casts the sun's shadow, by the bridge's own rule: a piece the quality cuts from casting casts none here)
         mover.traverseVisible((part) => {
           const mesh = part as Mesh;
           if (mesh.isMesh && (mesh.castShadow || (TUNE.castAll > 0 && mesh.receiveShadow))) record(mesh);
         });
+        for (const caster of heroCastersOf(mover)) {
+          if (caster.visible && caster.castShadow) record(caster);
+        }
       }
       camera.far = reach;
       camera.updateProjectionMatrix();

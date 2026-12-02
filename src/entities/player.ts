@@ -40,6 +40,7 @@ import { angleDamp, damp, hitFlash, rand, smooth } from '../util';
 import { applyShadowDetail, qualityLevel } from '../core/quality';
 import { QUALITY } from '../data/quality';
 import { farDetail, type FarDetail } from './models/farDetail';
+import { HeroAsOne } from './models/heroAsOne';
 import { setDrapeAfar } from './models/armor';
 import { countDown, countHealed, countTaken } from '../game/stats';
 import { ownColour } from '../net/heroColour';
@@ -232,6 +233,8 @@ export class Player {
   readonly handLight: PointLight | null;
   /** his meshes drawn from fewer triangles seen from afar (`models/farDetail.ts`) */
   readonly farDetail: FarDetail;
+  /** his static rigid+skinned pieces merged per compatible look + unified shadow caster (`models/heroAsOne.ts`) */
+  readonly heroAsOne: HeroAsOne;
   /** how lit a light lit only at full draw is (`ClassDef.aura.drawn`), eased in and out */
   private auraLit = 0;
   /** played here (a co-op partner is remote: driven by what its own game reports) */
@@ -502,8 +505,9 @@ export class Player {
     this.obj.add(this.model.root);
     this.obj.name = `hero ${classId}`;   // names show up in the perf report
     applyShadowDetail(this.obj);
-    if (local) this.setColour(ownColour());
     this.farDetail = farDetail(this.model.root);
+    this.heroAsOne = new HeroAsOne(this.obj, this.model);
+    if (local) this.setColour(ownColour());
     G.scene.add(this.obj, ...(this.staffLight ? [this.staffLight] : []), ...(this.handLight ? [this.handLight] : []));
 
     for (const def of this.cls.skills) {
@@ -518,6 +522,7 @@ export class Player {
   /** Out of the scene, to be brought back whole (`unstowed`): a hero built ahead (`game/hall.ts`). His lights stay: they're
    *  every hero's (`heroLights`), and the scene's count of them every program's. */
   stowed(): void {
+    this.heroAsOne.pause();
     G.scene.remove(this.obj);
   }
 
@@ -527,6 +532,7 @@ export class Player {
     this.recomputeStats(equipped);
     this.reset();
     if (this.local) this.setColour(ownColour());
+    this.heroAsOne.resume();
   }
 
   /** His hair, brows and beard in hair colour `id` (data/heroLooks.ts; null: his look's own). Uniforms alone: nothing
@@ -534,18 +540,21 @@ export class Player {
   setHair(id: string | null): void {
     this.heroLook = { ...this.heroLook, hair: id };
     this.model.setHair?.(hairColour(id)?.rgb ?? null);
+    this.heroAsOne.invalidate();
   }
 
   /** Dyes the hero's cloth in `colour` (null: his own). A material's colour alone: nothing compiles. */
   setColour(colour: HeroColourId | null): void {
     this.colour = colour;
     this.model.dye?.apply(this.model.root, colour);
+    this.heroAsOne.invalidate();
   }
 
   /** Take the character out of the scene (switching class in the lobby). */
   dispose(): void {
     this.stopChannel();
     this.ward?.onEnd?.();
+    this.heroAsOne.dispose();
     // The two local lights belong to the scene, shared with cached heroes. Removing them changes every shader's key.
     G.scene.remove(this.obj);
     this.farDetail.dispose();
@@ -598,6 +607,7 @@ export class Player {
     this.gear = gearOf(this.cls, equipped);
     this.fitToGear();
     this.model.setGear?.(this.gear);
+    this.heroAsOne.invalidate();
     this.life = this.stats.maxLife * prevLifePct;
   }
 
@@ -1502,8 +1512,9 @@ export class Player {
   }
 
   private animateBody(dt: number, t: number, speed: number): void {
-    // (fewer triangles of him from afar: from above, across the hall)
-    this.farDetail.update(G.camera.position.distanceTo(this.obj.position));
+    // (fewer triangles of him from afar: from above, across the hall; `heroAsOne` syncs in `engine/bridge.ts` after `viewArms`)
+    const camDist = G.camera.position.distanceTo(this.obj.position);
+    this.farDetail.update(camDist);
     setDrapeAfar(this.farDetail.far);
 
     // (held in a duel: frosted over while frozen, stars round his head while dazed, as a foe is)
