@@ -1168,13 +1168,17 @@ function buildCandles(scene: Node, spots: [number, number, number][], rng: () =>
   }
   sticks.castShadow = true;
   scene.add(sticks, flames);
-  const due = runPhase({ acc: 0 });
+  const due = runPhase({ acc: 0, flameAcc: 1 / 30 });
   updaters.push((dt, t) => {
-    for (let k = 0; k < tips.length; k++) {
-      const [x, y, z, ph] = tips[k], f = Math.sin(t * 9 + ph) * 0.5 + Math.sin(t * 17 + ph * 2) * 0.5;
-      setInstance(flames, k, x + f * 0.006, y - 0.005, z, f * 0.12, 0, 0, 0.022, 0.022 * (1 + f * 0.15), 0.022);
+    due.flameAcc += dt;
+    if (due.flameAcc >= 1 / 30) {
+      due.flameAcc %= 1 / 30;
+      for (let k = 0; k < tips.length; k++) {
+        const [x, y, z, ph] = tips[k], f = Math.sin(t * 9 + ph) * 0.5 + Math.sin(t * 17 + ph * 2) * 0.5;
+        setInstance(flames, k, x + f * 0.006, y - 0.005, z, f * 0.12, 0, 0, 0.022, 0.022 * (1 + f * 0.15), 0.022);
+      }
+      flames.instanceMatrix.needsUpdate = true;
     }
-    flames.instanceMatrix.needsUpdate = true;
     due.acc += dt;
     while (due.acc > 0.15) {
       due.acc -= 0.15;

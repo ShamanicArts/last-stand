@@ -17,6 +17,9 @@ const SWEEP_FRAMES = 30;
 export interface WatchRules<Owner, Part> {
   /** whether it's looked at every frame, whatever changed */
   polled: (owner: Owner) => boolean;
+  /** optional transient polling condition (e.g. awaiting async texture paint); re-checked each frame only for owners
+   *  that matched it on `add`/`track`, avoiding per-frame polling checks on permanently polled owners */
+  transientPolled?: (owner: Owner) => boolean;
   /** its parts, whose changes make it looked at */
   partsOf: (owner: Owner) => Part[];
 }
@@ -24,14 +27,17 @@ export interface WatchRules<Owner, Part> {
 export class UseWatch<Owner extends object, Part extends object> {
   /** what's in use */
   private readonly inUse = new Set<Owner>();
-  /** what of it is looked at every frame */
+  /** what of it is looked at every frame (permanently, until dropped or re-tracked) */
   private readonly polled = new Set<Owner>();
+  /** what of it is looked at every frame only until `transientPolled(owner)` turns false */
+  private readonly transient = new Set<Owner>();
   /** each part's owners in use, and each owner's parts as it was last tracked */
   private readonly owners = new Map<Part, Set<Owner>>();
   private readonly parts = new Map<Owner, Part[]>();
   /** what's in use as a list, and how far this round of the sweep has reached in it */
   private sweep: Owner[] = [];
   private sweepAt = 0;
+  private sweepDirty = true;
   /** everything looked at on the next frame (the engine's own were forgotten) */
   private all = true;
   private readonly visiting = new Set<Owner>();
@@ -42,19 +48,22 @@ export class UseWatch<Owner extends object, Part extends object> {
   add(owner: Owner): void {
     if (this.inUse.has(owner)) return;
     this.inUse.add(owner);
+    this.sweepDirty = true;
     this.track(owner);
   }
 
   /** `owner` no longer in use. */
   drop(owner: Owner): void {
     if (!this.inUse.delete(owner)) return;
+    this.sweepDirty = true;
     this.polled.delete(owner);
+    this.transient.delete(owner);
     this.untrack(owner);
   }
 
-  /** Whether `owner` is looked at every frame (`WatchRules.polled`). */
+  /** Whether `owner` is looked at every frame (`WatchRules.polled` or `transientPolled`). */
   isPolled(owner: Owner): boolean {
-    return this.polled.has(owner);
+    return this.polled.has(owner) || this.transient.has(owner);
   }
 
   /** Everything looked at on the next frame. */
@@ -72,10 +81,13 @@ export class UseWatch<Owner extends object, Part extends object> {
       for (const owner of this.inUse) visiting.add(owner);
       return visiting;
     }
-    for (const owner of this.polled) {
-      visiting.add(owner);
-      // (asked again each frame: a material polled till its map is painted drops out once it is)
-      if (!this.rules.polled(owner)) this.polled.delete(owner);
+    for (const owner of this.polled) visiting.add(owner);
+    if (this.transient.size) {
+      const check = this.rules.transientPolled;
+      for (const owner of this.transient) {
+        visiting.add(owner);
+        if (!check || !check(owner)) this.transient.delete(owner);
+      }
     }
     for (const what of changed) this.changed(what, visiting);
     this.sweepShare(visiting);
@@ -97,7 +109,10 @@ export class UseWatch<Owner extends object, Part extends object> {
   /** The next share of everything in use added to `into`, a round of it every `SWEEP_FRAMES` frames. */
   private sweepShare(into: Set<Owner>): void {
     if (this.sweepAt >= this.sweep.length) {
-      this.sweep = [...this.inUse];
+      if (this.sweepDirty) {
+        this.sweep = [...this.inUse];
+        this.sweepDirty = false;
+      }
       this.sweepAt = 0;
     }
     const end = Math.min(this.sweep.length, this.sweepAt + Math.ceil(this.sweep.length / SWEEP_FRAMES));
@@ -107,14 +122,29 @@ export class UseWatch<Owner extends object, Part extends object> {
     }
   }
 
-  /** `owner`'s parts and whether it's polled, as it stands now. */
+  /** `owner`'s parts and whether it's polled, as it stands now (skips untrack/re-add when parts are identical). */
   private track(owner: Owner): void {
-    if (this.rules.polled(owner)) this.polled.add(owner);
-    else this.polled.delete(owner);
-    this.untrack(owner);
-    const parts = this.rules.partsOf(owner);
-    this.parts.set(owner, parts);
-    for (const part of parts) {
+    if (this.rules.polled(owner)) {
+      this.polled.add(owner);
+      this.transient.delete(owner);
+    } else {
+      this.polled.delete(owner);
+      if (this.rules.transientPolled?.(owner)) this.transient.add(owner);
+      else this.transient.delete(owner);
+    }
+    const next = this.rules.partsOf(owner);
+    const prev = this.parts.get(owner);
+    if (prev && prev.length === next.length) {
+      let same = true;
+      for (let i = 0; i < prev.length; i++) {
+        if (prev[i] !== next[i]) { same = false; break; }
+      }
+      if (same) return;
+    }
+    if (prev) this.untrack(owner);
+    this.parts.set(owner, next);
+    for (let i = 0; i < next.length; i++) {
+      const part = next[i];
       let owners = this.owners.get(part);
       if (!owners) this.owners.set(part, owners = new Set());
       owners.add(owner);
@@ -123,7 +153,10 @@ export class UseWatch<Owner extends object, Part extends object> {
 
   /** `owner` off its parts' lists. */
   private untrack(owner: Owner): void {
-    for (const part of this.parts.get(owner) ?? []) {
+    const prev = this.parts.get(owner);
+    if (!prev) return;
+    for (let i = 0; i < prev.length; i++) {
+      const part = prev[i];
       const owners = this.owners.get(part);
       if (!owners) continue;
       owners.delete(owner);

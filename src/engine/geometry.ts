@@ -106,6 +106,8 @@ export class Geometries {
     return id;
   }
 
+  private colourScratch = new Float32Array(0);
+
   /** An instanced mesh's set of matrices and tints in the engine, sent again as their versions or its count move. */
   setId(mesh: InstancedMesh): number {
     const core = this.core, matrices = mesh.instanceMatrix, tints = mesh.instanceColor;
@@ -114,7 +116,9 @@ export class Geometries {
     if (entry && entry.version === version && entry.count === mesh.count) return entry.id;
     let colours = EMPTY_FLOATS;
     if (tints) {
-      colours = new Float32Array(mesh.count * 4);
+      const need = mesh.count * 4;
+      if (this.colourScratch.length < need) this.colourScratch = new Float32Array(need);
+      colours = this.colourScratch.subarray(0, need);
       for (let i = 0; i < mesh.count; i++) {
         colours[i * 4] = tints.getX(i); colours[i * 4 + 1] = tints.getY(i); colours[i * 4 + 2] = tints.getZ(i);
         colours[i * 4 + 3] = 1;

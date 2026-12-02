@@ -67,6 +67,8 @@ export class OwnNumbers {
   private readonly kits: (KitNumbers | null)[] = [];
   private readonly customs: (OwnWriter | null)[] = [];
   private readonly holders: number[] = [];
+  /** 1 when the node's 8 floats in WASM memory are known to be all-zero (skips redundant writes on idle foes). */
+  private readonly wasZero: number[] = [];
   private maxNode = -1;
   private view = new Float32Array(0);
 
@@ -79,6 +81,7 @@ export class OwnNumbers {
       this.kits[idx] = kit;
       this.customs[idx] = null;
       this.holders[idx]++;
+      this.wasZero[idx] = 0;
       return;
     }
     const at = this.nodes.length;
@@ -87,6 +90,7 @@ export class OwnNumbers {
     this.kits.push(kit);
     this.customs.push(null);
     this.holders.push(1);
+    this.wasZero.push(0);
     if (node > this.maxNode) this.maxNode = node;
   }
 
@@ -97,6 +101,7 @@ export class OwnNumbers {
       this.kits[idx] = null;
       this.customs[idx] = writer;
       this.holders[idx]++;
+      this.wasZero[idx] = 0;
       return;
     }
     const at = this.nodes.length;
@@ -105,6 +110,7 @@ export class OwnNumbers {
     this.kits.push(null);
     this.customs.push(writer);
     this.holders.push(1);
+    this.wasZero.push(0);
     if (node > this.maxNode) this.maxNode = node;
   }
 
@@ -120,12 +126,14 @@ export class OwnNumbers {
       this.kits[idx] = this.kits[last];
       this.customs[idx] = this.customs[last];
       this.holders[idx] = this.holders[last];
+      this.wasZero[idx] = this.wasZero[last];
       this.indexByNode.set(movedNode, idx);
     }
     this.nodes.pop();
     this.kits.pop();
     this.customs.pop();
     this.holders.pop();
+    this.wasZero.pop();
     if (node === this.maxNode) {
       let most = -1;
       const nodes = this.nodes;
@@ -144,19 +152,39 @@ export class OwnNumbers {
     const nodes = this.nodes;
     const kits = this.kits;
     const customs = this.customs;
+    const wasZero = this.wasZero;
     for (let i = 0; i < count; i++) {
       const at = nodes[i] * OWN_FLOATS;
       const kit = kits[i];
       if (kit) {
-        view[at] = kit.uDissolve.value;
-        view[at + 1] = kit.uFrozen.value;
-        view[at + 2] = kit.uChar.value;
-        view[at + 3] = kit.uHit.value;
+        const dissolve = kit.uDissolve.value;
+        const frozen = kit.uFrozen.value;
+        const char = kit.uChar.value;
+        const hit = kit.uHit.value;
+        const shine = kit.uShine.value;
+        if (dissolve === 0 && frozen === 0 && char === 0 && hit === 0 && shine === 0) {
+          if (wasZero[i]) continue;
+          view[at] = 0;
+          view[at + 1] = 0;
+          view[at + 2] = 0;
+          view[at + 3] = 0;
+          view[at + 4] = 0;
+          view[at + 5] = 0;
+          view[at + 6] = 0;
+          view[at + 7] = 0;
+          wasZero[i] = 1;
+          continue;
+        }
+        wasZero[i] = 0;
+        view[at] = dissolve;
+        view[at + 1] = frozen;
+        view[at + 2] = char;
+        view[at + 3] = hit;
         const edge = kit.uEdge.value;
         view[at + 4] = edge.r;
         view[at + 5] = edge.g;
         view[at + 6] = edge.b;
-        view[at + 7] = kit.uShine.value;
+        view[at + 7] = shine;
       } else {
         customs[i]!(view, at);
       }
