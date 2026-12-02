@@ -2,6 +2,7 @@
 // wisps; a deep hood hides everything but a horned bone mask with burning eyes; a ragged mantle of
 // bone charms; bell sleeves and long clawed fingers cradling a void orb bound by turning rune rings.
 import { DoubleSide, Node, Vec2, Vec3 } from '../../engine/api/index.ts';
+import { syncCrowdUnder } from '../../engine/crowd';
 import * as shapes from '../../engine/api/shapes/index.ts';
 import { createKit } from '../../core/materials';
 import { grunge, pbrMaterialMaps, veins } from '../../core/textures';
@@ -197,6 +198,7 @@ export function buildWitch(): Model {
     acc += st.dt;
     if (st.dead < 0 && acc > 0.06) {
       acc = 0;
+      syncCrowdUnder(root);
       skirt.getWorldPosition(wp);
       particles.glow.spawn({
         x: wp.x + (Math.random() - 0.5) * 0.5, y: wp.y - 0.7, z: wp.z + (Math.random() - 0.5) * 0.5,
