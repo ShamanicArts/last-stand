@@ -4,7 +4,7 @@
 import type { Texture } from '../api/index.ts';
 import type { Damp, Outside } from '../../world/cryptNodes';
 import type { FloorRelief } from '../../core/parallax';
-import { rustShader, type RustLook, type RustShader } from '../custom';
+import { movedByNumbers, rustShader, type RustLook, type RustShader } from '../custom';
 import { RELIEF, reliefNumbers } from './relief';
 import { tunable } from '../../core/tuning';
 
@@ -90,22 +90,24 @@ function dim(out: Float32Array, amount: { value: number }, { from, to, most }: O
 }
 
 /** What stands beyond the wall, darkened past it by `amount` (a `{ value }` eased 0 to 1). */
-export const outsideLook = (amount: { value: number }, outside: Outside): RustLook => ({
+export const outsideLook = (amount: { value: number }, outside: Outside): RustLook => movedByNumbers({
   shader: OUTSIDE,
   casts: true,
+  numbersUsed: AT.most + 1,
   numbers(out) { dim(out, amount, outside); },
 });
 
 /** The cobbles with the damp, the moss and the earth laid over them, and the dimming past the wall. */
 export function dampLook(damp: Damp, amount: { value: number }, outside: Outside, relief: FloorRelief): RustLook {
   const maps: (Texture | null)[] = [damp.map, damp.soil.map, damp.soil.normalMap, damp.soil.roughnessMap];
-  return {
+  const spots = Math.min(damp.earth.length, SPOTS_MOST);
+  return movedByNumbers({
     shader: DAMP,
     casts: true,
     maps,
+    numbersUsed: AT.earth + spots * 4,
     numbers(out) {
       out[AT.span] = damp.span; out[AT.tile] = damp.tile; out[AT.ragged] = damp.ragged; out[AT.stones] = damp.stones;
-      const spots = Math.min(damp.earth.length, SPOTS_MOST);
       out[AT.spots] = spots;
       out[AT.washed] = damp.washed[0]; out[AT.washed + 1] = damp.washed[1];
       dim(out, amount, outside);
@@ -113,7 +115,7 @@ export function dampLook(damp: Damp, amount: { value: number }, outside: Outside
       reliefNumbers(out, AT.relief, relief);
       for (let spot = 0; spot < spots; spot++) damp.earth[spot].toArray(out, AT.earth + spot * 4);
     },
-  };
+  });
 }
 
 const BEACON: RustShader = rustShader({
@@ -129,7 +131,7 @@ fn beacon_noise(p: vec2f) -> f32 {
 }
 
 fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {
-  let time = m.c[0].x;
+  let time = g.cam_pos.w;
   var p = (*v).position;
   let w = sin(time * 7.0 + p.y * 9.0) * 0.06 + sin(time * 11.0 - p.y * 5.0) * 0.04;
   p = vec3f(p.x * (1.0 + w * p.y), p.y, p.z * (1.0 + w * p.y));
@@ -139,7 +141,7 @@ fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {
 }
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
-  let time = m.c[0].x;
+  let time = g.cam_pos.w;
   let p = in.c0.xyz;
   let facing = dot(normalize(in.normal), normalize(g.cam_pos.xyz - in.world));
   let rim = pow(max(1.0 - abs(facing), 0.0), 1.6);
@@ -154,8 +156,10 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
 `,
 });
 
-/** A beacon's cold flame, on its clock (`{ value }`). */
-export const beaconLook = (time: { value: number }): RustLook => ({
+/** A beacon's cold flame, driven directly by the engine's frame time (`g.cam_pos.w`). */
+export const beaconLook = (_time?: { value: number }): RustLook => ({
   shader: BEACON,
-  numbers(out) { out[0] = time.value; },
+  static: true,
+  numbersUsed: 0,
+  numbers() {},
 });

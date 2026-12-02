@@ -43,9 +43,13 @@ export interface RustLook {
   /** how many of its numbers tell two of its materials apart: with it, materials that look alike share one of the
    *  engine's, and their meshes one draw call (each foe's pieces have materials of their own) */
   shared?: number;
-  /** with `shared`: how many of its numbers it reads in all. Those past `shared` are the same for every material
-   *  sharing one of the engine's (its clocks, the glow's shape and strength), and are sent as they move */
+  /** with `shared` or `movedByNumbers`: how many of its numbers it reads in all (default `LOOK_FLOATS`).
+   *  For `shared` looks, floats past `shared` are shared across materials using the same engine material and sent as
+   *  they move; for non-shared looks, bounds zero-fill and change comparison to `0..numbersUsed`. */
   numbersUsed?: number;
+  /** true when this look's numbers never change after its first describe (e.g., constant params and/or GPU time via
+   *  `g.cam_pos.w`), so `UseWatch` never polls it each frame. */
+  static?: boolean;
   /** whether anything its material shows by has changed since this was last asked (its numbers, its colour,
    *  its glow): with it, a material that hasn't is drawn as it was, not described again (a fight's foes are a
    *  thousand materials a frame) */
@@ -66,21 +70,22 @@ export interface RustLook {
 
 const looks = new WeakMap<Material, RustLook>();
 
+const movedScratch = new Float32Array(LOOK_FLOATS);
+
 /** `look` asked whether it moved by its numbers alone (`RustLook.moved`): each frame they're read and set beside
- *  those last read. For a look whose numbers are all it shows by and are few, its clocks among its own numbers
- *  (`own`): described again only as they move, where a look with no `moved` was described every frame. */
+ *  those last read, bounded to `look.numbersUsed ?? LOOK_FLOATS` floats with a shared scratch buffer. */
 export function movedByNumbers(look: Omit<RustLook, 'moved'>): RustLook {
-  const was = new Float32Array(LOOK_FLOATS).fill(NaN);
-  const now = new Float32Array(LOOK_FLOATS);
+  const count = look.numbersUsed ?? LOOK_FLOATS;
+  const was = new Float32Array(count).fill(NaN);
   return {
     ...look,
     moved() {
-      now.fill(0);
-      look.numbers(now);
+      movedScratch.fill(0, 0, count);
+      look.numbers(movedScratch);
       let moved = false;
-      for (let at = 0; at < LOOK_FLOATS; at++) {
-        if (now[at] !== was[at]) {
-          was[at] = now[at];
+      for (let at = 0; at < count; at++) {
+        if (movedScratch[at] !== was[at]) {
+          was[at] = movedScratch[at];
           moved = true;
         }
       }

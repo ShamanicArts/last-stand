@@ -1,7 +1,7 @@
 // The skies under the Rust engine: `world/skyNodes.ts`'s domes for the engine's hooks, their WGSL as it is there.
 // Each is drawn on the far plane, unlit and out of the fog.
 import type { Uniform } from '../api/index.ts';
-import { rustShader, type RustLook, type RustShader } from '../custom';
+import { movedByNumbers, rustShader, type RustLook, type RustShader } from '../custom';
 
 type Uniforms = Record<string, Uniform>;
 
@@ -81,7 +81,7 @@ fn sky_day(direction: vec3f, horizon: vec3f, zenith: vec3f, sun: vec3f, time: f3
   c = mix(c, horizon * 1.25 + vec3f(0.08, 0.07, 0.05) * pow(m, 4.0), cl * 0.7);
   return c;
 }
-` + domeSurface('sky_day(in.c0.xyz, m.c[0].xyz, m.c[1].xyz, m.c[2].xyz, m.c[3].x)'),
+` + domeSurface('sky_day(in.c0.xyz, m.c[0].xyz, m.c[1].xyz, m.c[2].xyz, g.cam_pos.w)'),
 });
 
 const VILLAGE: RustShader = rustShader({
@@ -108,7 +108,7 @@ fn sky_village(direction: vec3f, horizon: vec3f, zenith: vec3f, sun: vec3f, day:
   c = mix(c, horizon * mix(0.7, 1.25, day) + vec3f(0.1, 0.06, 0.03) * pow(m, 4.0), cl * 0.6);
   return c;
 }
-` + domeSurface('sky_village(in.c0.xyz, m.c[0].xyz, m.c[1].xyz, m.c[2].xyz, m.c[3].x, m.c[3].y)'),
+` + domeSurface('sky_village(in.c0.xyz, m.c[0].xyz, m.c[1].xyz, m.c[2].xyz, m.c[3].x, g.cam_pos.w)'),
 });
 
 /** A uniform's three numbers (a colour's or a vector's) written at `at`. */
@@ -120,6 +120,8 @@ function three(out: Float32Array, at: number, uniform: Uniform | undefined): voi
 export function nightSkyLook(uniforms: Uniforms): RustLook {
   return {
     shader: NIGHT,
+    static: true,
+    numbersUsed: 12,
     numbers(out) {
       three(out, 0, uniforms.uFog);
       three(out, 4, uniforms.uMoon);
@@ -128,29 +130,30 @@ export function nightSkyLook(uniforms: Uniforms): RustLook {
   };
 }
 
-/** The day sky's (`uHorizon`, `uZenith`, `uSun`, `uTime`). */
+/** The day sky's (`uHorizon`, `uZenith`, `uSun`, clock from GPU `g.cam_pos.w`). */
 export function daySkyLook(uniforms: Uniforms): RustLook {
   return {
     shader: DAY,
+    static: true,
+    numbersUsed: 12,
     numbers(out) {
       three(out, 0, uniforms.uHorizon);
       three(out, 4, uniforms.uZenith);
       three(out, 8, uniforms.uSun);
-      out[12] = uniforms.uTime.value as number;
     },
   };
 }
 
-/** The village's (`uHorizon`, `uZenith`, `uSun`, `uDay`, `uTime`). */
+/** The village's (`uHorizon`, `uZenith`, `uSun`, `uDay`, clock from GPU `g.cam_pos.w`). */
 export function villageSkyLook(uniforms: Uniforms): RustLook {
-  return {
+  return movedByNumbers({
     shader: VILLAGE,
+    numbersUsed: 13,
     numbers(out) {
       three(out, 0, uniforms.uHorizon);
       three(out, 4, uniforms.uZenith);
       three(out, 8, uniforms.uSun);
       out[12] = uniforms.uDay.value as number;
-      out[13] = uniforms.uTime.value as number;
     },
-  };
+  });
 }

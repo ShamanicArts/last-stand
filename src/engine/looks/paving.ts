@@ -51,4 +51,6 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
 });
 
 /** The paving's look: its maps read unrepeated, its vertices where its mesh has them. */
-export const pavingLook = (): RustLook => ({ shader: PAVING, maps: [noiseTable()], casts: true, numbers() {} });
+export const pavingLook = (): RustLook => ({
+  shader: PAVING, maps: [noiseTable()], casts: true, static: true, numbersUsed: 0, numbers() {},
+});

@@ -4,7 +4,7 @@
 import type { Color } from '../api/index.ts';
 import type { Sway } from '../../world/forestNodes';
 import type { FloorRelief } from '../../core/parallax';
-import { rustShader, type RustLook, type RustShader } from '../custom';
+import { movedByNumbers, rustShader, type RustLook, type RustShader } from '../custom';
 import { RELIEF, reliefNumbers } from './relief';
 
 const MOSS_NOISE = /* wgsl */ `
@@ -64,7 +64,7 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   // brightest along a shaft's axis as seen from the camera, faded in below the canopy and out at the ground
   let facing = abs(dot(normalize(in.normal), normalize(g.cam_pos.xyz - in.world)));
   let along = smoothstep(0.0, 0.08, in.uv.y) * (1.0 - smoothstep(0.55, 1.0, in.uv.y));
-  let dust = moss_noise(vec2f(in.uv.x * 6.0, in.uv.y * 14.0 - m.c[0].x * 0.15)) * 0.35 + 0.65;
+  let dust = moss_noise(vec2f(in.uv.x * 6.0, in.uv.y * 14.0 - g.cam_pos.w * 0.15)) * 0.35 + 0.65;
   (*s).base = vec4f(m.c[1].rgb * (pow(facing, 4.0) * along * dust), 1.0);
   (*s).fog = 0.0;
   return true;
@@ -73,20 +73,25 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
 });
 
 /** The floor's moss, over the material's own colour. */
-export const mossLook = (relief: FloorRelief): RustLook => ({
+export const mossLook = (relief: FloorRelief): RustLook => movedByNumbers({
   shader: MOSS,
   casts: true,
+  numbersUsed: 4,
   numbers(out) { reliefNumbers(out, 0, relief); },
 });
 
 /** The grass in the wind (`windInGrass`'s numbers); the engine's own clock is the game's. */
 export const grassWindLook = ({ rate, reach }: Sway): RustLook => ({
   shader: GRASS,
+  static: true,
+  numbersUsed: 2,
   numbers(out) { out[0] = rate; out[1] = reach; },
 });
 
-/** The shafts of light, on their clock (`{ value }`). */
-export const shaftsLook = (time: { value: number }, color: Color): RustLook => ({
+/** The shafts of light, driven directly by the engine's frame time (`g.cam_pos.w`). */
+export const shaftsLook = (_time: { value: number }, color: Color): RustLook => ({
   shader: SHAFTS,
-  numbers(out) { out[0] = time.value; color.toArray(out, 4); },
+  static: true,
+  numbersUsed: 8,
+  numbers(out) { color.toArray(out, 4); },
 });

@@ -19,9 +19,10 @@ function material(color: number): LookMaterial {
     transparent: true, depthWrite: false,
   }));
   effectLook(m, 'spore-orb', SPORE_HOOKS, {
+    static: true,
+    numbersUsed: 4,
     numbers(u, out) {
       rgb(u, 'uColor', out, 0);
-      out[3] = num(u, 'uTime');
     },
   });
   return m;
@@ -35,7 +36,7 @@ fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   let color = m.c[0].rgb;
-  let time = m.c[0].w;
+  let time = g.cam_pos.w;
   let pos = in.c0.xyz;
   let p = pos * 2.2;
   let w = vec3f(fx_fbm3(p + vec3f(0.0, time * 0.9, 0.0)), fx_fbm3(p + vec3f(5.2, 0.0, time * 0.7)),

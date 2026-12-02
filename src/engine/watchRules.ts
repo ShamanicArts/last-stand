@@ -5,7 +5,7 @@ import { Attribute, Geometry, type Texture } from './api/index.ts';
 import { lookOf } from './custom';
 import type { AnyMaterial } from './materials';
 import { UseWatch } from './useWatch';
-import type { KitLooks } from '../core/materials';
+import { itemGlowUniforms, type KitLooks } from '../core/materials';
 
 /**
  * Whether a kit's `material` has numbers of its own that move as the game runs: a fur's sway (its clock, its lag)
@@ -14,11 +14,9 @@ import type { KitLooks } from '../core/materials';
  * (`noteChanged`: `ItemGlows.set`, `shade` and `setHair` in models/head.ts). Every foe's material was asked every
  * frame whether these had moved: a third of a slowed CPU's render at wave 36.
  */
-function kitMoves(material: AnyMaterial, looks: KitLooks): boolean {
+function kitMoves(material: AnyMaterial): boolean {
   const fur = material.userData.fur as { lag?: { value?: { isVector3?: boolean } } } | undefined;
-  if (fur?.lag?.value?.isVector3) return true;
-  const aura = looks.aura.value;
-  return aura.r + aura.g + aura.b > 0;
+  return !!fur?.lag?.value?.isVector3;
 }
 
 /**
@@ -41,18 +39,36 @@ function polledEachFrame(material: AnyMaterial): boolean {
   // (its maps asked last: asked first, every polled material's seven maps were read each frame, the most of the
   // fields' reads in a wave)
   const looks = (material as { kitLooks?: KitLooks }).kitLooks;
-  if (looks && kitMoves(material, looks)) return true;
-  if (!looks && lookOf(material)) return true;
+  if (looks && kitMoves(material)) return true;
+  if (!looks) {
+    const look = lookOf(material);
+    if (look && !look.static) return true;
+  }
   return !!material.seeThrough || awaitsPaint(material);
 }
 
 /** The maps `material` draws with (`describe` in materials.ts reads these). */
 function texturesOf(material: AnyMaterial): Texture[] {
-  const maps = [
-    material.map, material.alphaMap, material.normalMap, material.bumpMap,
-    material.roughnessMap, material.metalnessMap, material.emissiveMap,
-  ];
-  return maps.filter((map): map is Texture => !!map);
+  const maps: Texture[] = [];
+  if (material.map) maps.push(material.map);
+  if (material.alphaMap) maps.push(material.alphaMap);
+  if (material.normalMap) maps.push(material.normalMap);
+  if (material.bumpMap) maps.push(material.bumpMap);
+  if (material.roughnessMap) maps.push(material.roughnessMap);
+  if (material.metalnessMap) maps.push(material.metalnessMap);
+  if (material.emissiveMap) maps.push(material.emissiveMap);
+  return maps;
+}
+
+/** Parts whose changes should re-check `material`: its textures plus `itemGlowUniforms` when it wears a rarity aura. */
+function partsOfMaterial(material: AnyMaterial): object[] {
+  const parts: object[] = texturesOf(material);
+  const looks = (material as { kitLooks?: KitLooks }).kitLooks;
+  if (looks) {
+    const aura = looks.aura.value;
+    if (aura.r + aura.g + aura.b > 0) parts.push(itemGlowUniforms);
+  }
+  return parts;
 }
 
 /** A geometry's attributes and its index (`geometryStamp` in draws.ts reads their versions). */
@@ -63,8 +79,8 @@ function attributesOf(geometry: Geometry): Attribute[] {
 }
 
 /** A watch of the materials in use. */
-export const watchMaterials = (): UseWatch<AnyMaterial, Texture> =>
-  new UseWatch({ polled: polledEachFrame, partsOf: texturesOf });
+export const watchMaterials = (): UseWatch<AnyMaterial, object> =>
+  new UseWatch({ polled: polledEachFrame, partsOf: partsOfMaterial });
 
 /** A watch of the geometries in use. */
 export const watchGeometries = (): UseWatch<Geometry, Attribute> =>

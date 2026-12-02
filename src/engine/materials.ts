@@ -16,14 +16,15 @@ import type { SeeKinds } from './seeKinds';
 
 /** a material key's bit: its shader leaves its vertices where they are, so it casts (`CASTS_AS_PLACED` in plan.rs) */
 const CASTS_AS_PLACED = 32;
-/** how many times a material's numbers may move before it stops sharing the engine's materials */
-const SHARED_CHANGES = 8;
+/** how many times a material's numbers may move before it stops sharing the engine's materials (1 keeps static and
+ *  one-off toggled materials shared while letting continuously animated effects update in-place from frame 2) */
+const SHARED_CHANGES = 1;
 const WHITE = new Color(1, 1, 1);
 
 interface MaterialEntry {
   id: number; params: Float32Array; maps: Uint32Array; key: number; seen: number;
-  /** its maps as each was given (`Maps.handedAs`): an id given again names another picture */
-  handed?: string;
+  /** each map slot's generation when last sent (`Maps.handedGen`): detects recycled engine texture ids with zero alloc */
+  handed?: Uint32Array;
   /** how often its numbers moved, and whether the engine's material is its own by now */
   changes: number; own: boolean;
   /** its own shader's numbers as last sent, and its volume */
@@ -189,9 +190,29 @@ export class Materials {
     return blend | (side << 2) | (material.depthWrite || worn ? 16 : 0);
   }
 
-  /** The scratch maps as each was last given (`Maps.handedAs`). */
+  /** The scratch maps as each was last given (`Maps.handedAs`), used only when hashing a shared material key. */
   private handedNow(): string {
-    return Array.from(this.scratchMaps, (id) => this.maps.handedAs(id)).join(',');
+    const m = this.scratchMaps, held = this.maps;
+    return `${held.handedAs(m[0])},${held.handedAs(m[1])},${held.handedAs(m[2])},${held.handedAs(m[3])}`;
+  }
+
+  /** Stores current map generations into `dst` (4 slots). */
+  private writeHanded(dst: Uint32Array): void {
+    const m = this.scratchMaps, held = this.maps;
+    dst[0] = held.handedGen(m[0]);
+    dst[1] = held.handedGen(m[1]);
+    dst[2] = held.handedGen(m[2]);
+    dst[3] = held.handedGen(m[3]);
+  }
+
+  /** Whether scratch maps match `kept.maps` and their handed generations match `kept.handed`. */
+  private sameHandedMaps(kept: MaterialEntry): boolean {
+    const m = this.scratchMaps, km = kept.maps, kh = kept.handed, held = this.maps;
+    if (!kh) return false;
+    for (let i = 0; i < 4; i++) {
+      if (m[i] !== km[i] || held.handedGen(m[i]) !== kh[i]) return false;
+    }
+    return true;
   }
 
   /** The engine's material for the numbers, maps and key in the scratch arrays: one for every material alike. */
@@ -259,9 +280,11 @@ export class Materials {
     }
     const p = this.scratchParams, maps = this.scratchMaps;
     if (!entry || !entry.id) {
+      const handed = new Uint32Array(4);
+      this.writeHanded(handed);
       entry = {
         id: this.sharedId(key), params: p.slice(), maps: maps.slice(), key, seen: frame, changes: 0, own: false,
-        handed: this.handedNow(),
+        handed,
       };
       this.materials.set(material, entry);
       this.keepPlain(material, entry);
@@ -269,10 +292,13 @@ export class Materials {
     }
     entry.seen = frame;
     const kept = entry;
-    // (by its maps as given: a picture handed over again under its old id is another picture, `Maps.handedAs`)
-    const handed = this.handedNow();
-    const sameMaps = kept.key === key && kept.handed === handed && maps.every((map, slot) => map === kept.maps[slot]);
-    if (sameMaps && !p.some((value, index) => value !== kept.params[index])) {
+    const sameMaps = kept.key === key && this.sameHandedMaps(kept);
+    let sameParams = true;
+    const kp = kept.params;
+    for (let i = 0; i < p.length; i++) {
+      if (p[i] !== kp[i]) { sameParams = false; break; }
+    }
+    if (sameMaps && sameParams) {
       // (kept as described now: its version moved and it came out the same, and left as it was, `stillPlain` read
       // the old version for good and it was described again every frame, 32 of the crypt's a frame at wave 36)
       if (kept.version !== material.version) this.keepPlain(material, kept);
@@ -291,10 +317,13 @@ export class Materials {
     } else {
       core.engine.replace_material(kept.id, p, maps, key);
     }
-    kept.maps.set(maps);
+    if (!sameMaps) {
+      kept.maps.set(maps);
+      kept.key = key;
+      kept.handed ??= new Uint32Array(4);
+      this.writeHanded(kept.handed);
+    }
     kept.params.set(p);
-    kept.key = key;
-    kept.handed = handed;
     this.keepPlain(material, kept);
     return kept.id;
   }
@@ -365,16 +394,19 @@ export class Materials {
     return sum + ownMapsStamp(look);
   }
 
-  /** What `stillPlain` compares a plain material by, kept as it's described. */
+  /** What `stillPlain` compares a plain material by, kept as it's described (reuses `entry.textures` in-place). */
   private keepPlain(material: AnyMaterial, entry: MaterialEntry): void {
-    const textures = [
-      material.map, material.alphaMap, material.normalMap, material.bumpMap,
-      material.roughnessMap, material.metalnessMap, material.emissiveMap,
-    ];
+    const textures = entry.textures ?? (entry.textures = new Array(7));
+    textures[0] = material.map;
+    textures[1] = material.alphaMap;
+    textures[2] = material.normalMap;
+    textures[3] = material.bumpMap;
+    textures[4] = material.roughnessMap;
+    textures[5] = material.metalnessMap;
+    textures[6] = material.emissiveMap;
     let stamp = 0;
-    for (const texture of textures) stamp += mapStamp(texture);
+    for (let i = 0; i < 7; i++) stamp += mapStamp(textures[i]);
     entry.version = material.version;
-    entry.textures = textures;
     entry.texturesAt = stamp;
     entry.kind = this.seeKinds.kindOf(material.seeThrough as SeeThrough | undefined);
   }
@@ -468,8 +500,14 @@ export class Materials {
     }
     entry.seen = frame;
     const kept = entry, sent = entry.custom!;
-    const sameMaps = kept.key === key && maps.every((map, slot) => map === kept.maps[slot]);
-    const sameParams = !p.some((value, index) => value !== kept.params[index]);
+    let sameMaps = kept.key === key;
+    if (sameMaps) {
+      const km = kept.maps;
+      for (let i = 0; i < 4; i++) if (maps[i] !== km[i]) { sameMaps = false; break; }
+    }
+    let sameParams = true;
+    const kp = kept.params;
+    for (let i = 0; i < p.length; i++) if (p[i] !== kp[i]) { sameParams = false; break; }
     let sameNumbers = true;
     for (let index = 0; index < count; index++) {
       if (numbers[index] !== sent[index]) { sameNumbers = false; break; }
@@ -535,7 +573,8 @@ export class Materials {
     if (described < 0) return 0;
     const key = described | (look.casts ? CASTS_AS_PLACED : 0);
     const p = this.scratchParams, maps = this.scratchMaps, numbers = this.scratchLook;
-    numbers.fill(0);
+    const used = look.numbersUsed ?? LOOK_FLOATS;
+    numbers.fill(0, 0, used);
     look.numbers(numbers);
     const volume = this.volumeId(look.volume?.());
     const extra = this.scratchExtra;
@@ -553,18 +592,27 @@ export class Materials {
     }
     // (a volume made anew, a loop baked since, or a map of its own handed over under another id: the material made
     // again round it)
-    const sameMaps = !held0 || !asked
-      || (maps.every((map, slot) => map === held0.maps[slot]) && extra.every((map, slot) => map === held0.extra?.[slot]));
+    let sameMaps = true;
+    if (held0 && asked) {
+      const km = held0.maps, ke = held0.extra;
+      for (let i = 0; i < 4; i++) if (maps[i] !== km[i]) { sameMaps = false; break; }
+      if (sameMaps && ke) {
+        for (let i = 0; i < 5; i++) if (extra[i] !== ke[i]) { sameMaps = false; break; }
+      } else if (!ke) {
+        sameMaps = false;
+      }
+    }
     if (entry && (entry.volume !== volume || !sameMaps)) {
       core.engine.drop_material(entry.id);
       core.held.materials--;
       entry = undefined;
     }
     if (!entry) {
+      if (used < LOOK_FLOATS) numbers.fill(0, used);
       const id = core.engine.add_custom_material(this.shaderId(look), p, maps, key, numbers, extra);
       entry = {
-        id, params: p.slice(), maps: maps.slice(), key, seen: core.frame, changes: 0, own: true, custom: numbers.slice(),
-        volume, extra: extra.slice(),
+        id, params: p.slice(), maps: maps.slice(), key, seen: core.frame, changes: 0, own: true,
+        custom: numbers.slice(0, used), volume, extra: extra.slice(),
       };
       this.materials.set(material, entry);
       this.keepPlain(material, entry);
@@ -575,14 +623,20 @@ export class Materials {
     }
     entry.seen = core.frame;
     const kept = entry, sent = entry.custom!;
-    if (p.some((value, index) => value !== kept.params[index])) {
+    let paramsDiff = false;
+    const kp = kept.params;
+    for (let i = 0; i < p.length; i++) if (p[i] !== kp[i]) { paramsDiff = true; break; }
+    if (paramsDiff) {
       core.engine.set_material_params(kept.id, p);
-      kept.params.set(p);
+      kp.set(p);
     }
     if (kept.version !== material.version) this.keepPlain(material, kept);
-    if (numbers.some((value, index) => value !== sent[index])) {
+    let numbersDiff = false;
+    for (let i = 0; i < used; i++) if (numbers[i] !== sent[i]) { numbersDiff = true; break; }
+    if (numbersDiff) {
+      if (used < LOOK_FLOATS) numbers.fill(0, used);
       core.engine.set_material_custom(kept.id, numbers);
-      sent.set(numbers);
+      sent.set(numbers.subarray(0, used));
     }
     return kept.id;
   }

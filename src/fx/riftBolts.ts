@@ -42,9 +42,10 @@ function mat(kind: 'orb' | 'halo' | 'tail', look: Look, color: number): Material
   }));
   const name = kind === 'orb' ? `rift-${look}` : `rift-${kind}`;
   effectLook(m as LookMaterial, name, RIFT_HOOKS[name], {
+    static: true,
+    numbersUsed: 4,
     numbers(u, out) {
       rgb(u, 'uColor', out, 0);
-      out[3] = num(u, 'uTime');
     },
   });
   mats.set(key, m);
@@ -63,7 +64,7 @@ const RIFT_HOOKS: Record<string, string> = {
   'rift-void': RIFT_VERTEX + /* wgsl */ `
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   let color = m.c[0].rgb;
-  let time = m.c[0].w;
+  let time = g.cam_pos.w;
   let pos = in.c0.xyz;
   let f = max(dot(normalize(in.normal), normalize(g.cam_pos.xyz - in.world)), 0.0);
   let rim = 1.0 - f;
@@ -79,7 +80,7 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   'rift-magma': RIFT_VERTEX + /* wgsl */ `
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   let color = m.c[0].rgb;
-  let time = m.c[0].w;
+  let time = g.cam_pos.w;
   let pos = in.c0.xyz;
   let n = fx_fbm3(pos * 2.3 + 1.7);
   let crack = pow(max(0.0, 1.0 - abs(n - 0.5) * 9.0), 1.5);
@@ -104,7 +105,7 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   'rift-tail': RIFT_VERTEX + /* wgsl */ `
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   let color = m.c[0].rgb;
-  let time = m.c[0].w;
+  let time = g.cam_pos.w;
   let pos = in.c0.xyz;
   let along = -pos.z;
   var a = 0.0;
