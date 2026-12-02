@@ -21,7 +21,7 @@ import { outline } from './overlay/outline';
 import { Label, ORDER } from './overlay/layer';
 import { drawText, measure, OUTLINE, type TextStyle } from './overlay/paint';
 import { onLayout, onScreenOrEdge, project } from './floaters';
-import { MINIMAP_METRES, onMinimap } from './hud';
+import { MINIMAP_METRES } from './minimapHooks';
 import { minimapDrawn } from './minimapColumn';
 import { nameOf } from './coop';
 import { uiScales } from './scale';
@@ -445,32 +445,35 @@ function pinArt(m: PinLook): { w: number; h: number; paint(c: CanvasRenderingCon
 
 // --- the minimap's pings, drawn with it (in its turned frame: `S` px a metre)
 
-function drawOnMap(c: CanvasRenderingContext2D, S: number): void {
+/** Active ping data for the GPU minimap renderer (`ui/minimapGpu.ts`). */
+export interface MapPing {
+  x: number;
+  z: number;
+  kind: PingKind;
+  colour: string;
+  alpha: number;
+  ripple: number | null;
+}
+
+const activeMapScratch: MapPing[] = [];
+
+/** Active pings for the GPU minimap, updating each ping's `s.map` screen coordinate for `pingsOnScreen()`. */
+export function activeMapPings(S: number, yaw: number, W: number): readonly MapPing[] {
+  activeMapScratch.length = 0;
+  if (!pings.length) return activeMapScratch;
+  const cos = Math.cos(yaw), sin = Math.sin(yaw), half = W * 0.5, noMotion = still();
   for (const p of pings) {
     const s = shown.get(p), k = pingShown(p);
     if (!s || k <= 0) continue;
-    const x = p.x * S, z = p.z * S, colour = pingColour(p.by);
-    c.save();
-    c.globalAlpha = k;
-    c.strokeStyle = c.fillStyle = colour;
-    c.shadowColor = '#000';
-    c.shadowBlur = 3;
-    c.lineWidth = 2;
-    c.beginPath(); c.arc(x, z, p.kind === 'foe' ? 6 : 3.5, 0, Math.PI * 2);
-    if (p.kind === 'foe') c.stroke(); else c.fill();
-    // (a ripple running out from it, as on the floor; with reduced motion, none)
-    if (!still()) {
-      const ripple = (p.age % PING.ripple) / PING.ripple;
-      c.globalAlpha = k * (1 - ripple);
-      c.lineWidth = 1.5;
-      c.beginPath(); c.arc(x, z, 4 + 12 * ripple, 0, Math.PI * 2); c.stroke();
-    }
-    c.restore();
-    const on = c.getTransform().transformPoint(new DOMPoint(x, z));
-    s.map = { x: on.x, y: on.y, t: G.time };
+    const x = p.x * S, z = p.z * S;
+    s.map = { x: half + x * cos - z * sin, y: half + x * sin + z * cos, t: G.time };
+    activeMapScratch.push({
+      x: p.x, z: p.z, kind: p.kind, colour: pingColour(p.by), alpha: k,
+      ripple: noMotion ? null : (p.age % PING.ripple) / PING.ripple,
+    });
   }
+  return activeMapScratch;
 }
-onMinimap(drawOnMap);
 
 /** The held key's preview as it shows now (tools/lab's co-op judges it): what letting go would ping and where, and
  *  whether its pin and ring show; none while the key isn't held. */

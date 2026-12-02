@@ -44,6 +44,13 @@ const runsLayoutCache = new Map<string, { most: number; least: number; reach: nu
 const RUNS_CACHE_MOST = 64;
 
 const panels = new Set<Panel>();
+/** callbacks run each frame right after `keepAtlas()` / `beginPaints()`, before panels refresh or render */
+const afterAtlasListeners = new Set<(ratio: number) => void>();
+/** Runs `fn` each frame after atlas maintenance (`keepAtlas`), returning an unsubscribe handle. */
+export function onAfterAtlas(fn: (ratio: number) => void): () => void {
+  afterAtlasListeners.add(fn);
+  return () => { afterAtlasListeners.delete(fn); };
+}
 /** the panels with no parent (the screens, the layers), kept as they're made and taken away: filtered out of every
  *  panel each frame, they were a walk of thousands */
 const roots = new Set<Panel>();
@@ -764,6 +771,7 @@ function refreshPanels(shown: boolean): void {
   const repacked = atlasRepacks.count !== lastRepacks;
   lastRepacks = atlasRepacks.count;
   beginPaints();
+  for (const fn of afterAtlasListeners) fn(ratio);
   // (laid out once, every wrapped text's width read off that layout: read fresh, each text broken again laid the
   // whole tree out for the next one's read, and the guide's page, thousands of panels, was laid out a dozen times in
   // a frame, 30 to 70 ms; a text whose new height moves another's width is broken again the frame after)

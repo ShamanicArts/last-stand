@@ -12,14 +12,11 @@ import { groundHeight } from '../world/ground';
 import { anchorLabel, textArt } from './floaters';
 import { ORDER, type Label } from './overlay/layer';
 import { ALLY_NAME } from './overlay/bars';
-import { onMinimap } from './hud';
 import { nameOf } from './coop';
 import { showWhoIsInside } from './villageMap';
 
 /** how high over the door's foot the marker stands (m): over the sign on its head */
 const MARK_HIGH = 4.5;
-/** the minimap's dot for a house a partner is in (px), its ring's */
-const DOT = { r: 4, ring: 6.5 };
 
 /** each house's marker over its door, and what it last said */
 const marks = new Map<RoomId, { label: Label; says: string }>();
@@ -65,23 +62,3 @@ export function updateHouseMarks(): void {
     if (says) m.label.show(textArt(says, { ...ALLY_NAME, size: 14, weight: 700 }));
   }
 }
-
-/** The minimap's dot at each house a partner is in, in the partners' blue, ringed. */
-onMinimap((c, S) => {
-  if (G.mode === 'run') return;
-  for (const id of byHouse.keys()) {
-    const d = houseDoor(id);
-    c.beginPath();
-    c.arc(d.x * S, d.z * S, DOT.ring, 0, Math.PI * 2);
-    c.strokeStyle = 'rgba(106,184,255,.9)';
-    c.lineWidth = 2;
-    c.stroke();
-    c.beginPath();
-    c.arc(d.x * S, d.z * S, DOT.r, 0, Math.PI * 2);
-    c.fillStyle = '#6ab8ff';
-    c.fill();
-    c.strokeStyle = 'rgba(0,0,0,.85)';
-    c.lineWidth = 1;
-    c.stroke();
-  }
-});
