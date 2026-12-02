@@ -6,43 +6,30 @@
 // frame, a wave 36's 34 foes were half the page's work a frame with their placing (`lab perf --wave 36 --profile`).
 import type { Core } from './core';
 import { tunable } from '../core/tuning';
-import { eachAsOne } from '../entities/models/bodyAsOne';
+import { syncAsOneShadows } from '../entities/models/bodyAsOne';
 import type { Draws } from './draws';
 
 /** whether the scene's moving parts are the engine's nodes (1) or written a record and a bone a frame (0) */
 export const BODY_NODES = tunable('bodyNodes', { on: 1 });
 
 export class Bodies {
-  /** what each slot's casting as last drawn is kept as on its mesh (`userData.castDrawn`): twice the generation, and
-   *  one more where it cast; `forget` moves the generation on. A WeakMap of them, asked of every foe's every slot a
-   *  frame, was 0.6 ms of a frame at three times wave 36 with the CPU slowed 4 times. */
-  private generation = 0;
   private bodies = 0;
+  private dirty = false;
 
-  constructor(private core: Core, private draws: Draws) {}
+  constructor(private core: Core, _draws: Draws) {}
 
   /** How many bodies are drawn as one. */
   get count(): number { return this.bodies; }
 
-  /** Each slot whose casting moved since it was drawn, drawn again. Before the frame's draws. */
+  /** Syncs shadow casting on merged bodies whose state or quality changed (Node.castShadow triggers redraw directly). */
   sync(): void {
-    let bodies = 0;
-    eachAsOne((_body, one) => {
-      bodies++;
-      for (const mesh of one.meshes) {
-        const drawn = this.generation * 2 + (mesh.castShadow ? 1 : 0);
-        const data = mesh.userData;
-        if (data.castDrawn === drawn) continue;
-        data.castDrawn = drawn;
-        this.draws.redraw(mesh);
-      }
-    });
-    this.bodies = bodies;
+    this.bodies = syncAsOneShadows(this.dirty);
+    this.dirty = false;
   }
 
   /** Every slot's casting forgotten (what was handed over is: the draws write every mesh again). */
   forget(): void {
-    this.generation++;
+    this.dirty = true;
   }
 
   /** What the last frame drew of the nodes: their records, their bones' floats, how many were out of view, and how

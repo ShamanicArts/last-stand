@@ -20,7 +20,7 @@ import { inTheFog } from '../core/sight';
 import type { Updater } from './props';
 import { runPhase } from './runPhase';
 import type { FlameUniforms } from './fireNodes';
-import { BAKE, decodeFrame, DOMAIN, FLAME_LOOK, FRAME_CELLS, KEPT, KEPT_SIZE, LOOP, STILL, TILES, type BakedFlames }
+import { BAKE, decodeFrameInto, DOMAIN, FLAME_LOOK, KEPT, KEPT_SIZE, LOOP, STILL, TILES, type BakedFlames }
   from './fireBake';
 
 /** A fire to build: its bed and flames, and the biome's light it flickers. */
@@ -134,30 +134,35 @@ flamesVolume.wrapS = flamesVolume.wrapT = flamesVolume.wrapR = ClampToEdgeWrappi
 flamesVolume.unpackAlignment = 1;
 flamesVolume.needsUpdate = true;
 let flamesBaked: Promise<void> = Promise.resolve();
-/** the loop as the worker made it, the frame each slot holds, and a frame's box decoded */
+/** the loop as the worker made it, and the frame each slot holds */
 let loop: BakedFlames | null = null;
 const inSlot = [-1, -1, -1];
-const decoded = new Uint8Array(FRAME_CELLS);
 
-/** The texture holding the frames either side of `moment` (a frame of the loop), each decoded into its slot as it's
- *  first needed: one frame a step of the loop. */
+/** The texture holding the frames either side of `moment` (a frame of the loop), each decoded directly into its
+ *  strided slot as it's first needed: one frame a step of the loop. */
 function showMoment(moment: number): void {
   if (!loop) return;
   const first = Math.floor(moment);
+  const next = (first + 1) % LOOP.frames;
+  const s0 = first & 1;
+  const s1 = next & 1;
+  if (inSlot[s0] === first && inSlot[s1] === next && inSlot[STILL.slot] === STILL.frame) return;
   const data = flamesVolume.image.data as Uint8Array;
   const width = KEPT_SIZE.x * TILES.across;
   let changed = false;
-  for (const [frame, slot] of [[first, first % 2], [(first + 1) % LOOP.frames, (first + 1) % 2], [STILL.frame, STILL.slot]]) {
-    if (inSlot[slot] === frame) continue;
-    decodeFrame(loop, frame, decoded);
-    for (let z = 0; z < KEPT_SIZE.z; z++) {
-      for (let y = 0; y < KEPT_SIZE.y; y++) {
-        const from = (y + z * KEPT_SIZE.y) * KEPT_SIZE.x;
-        const to = slot * KEPT_SIZE.x + (y + z * KEPT_SIZE.y) * width;
-        data.set(decoded.subarray(from, from + KEPT_SIZE.x), to);
-      }
-    }
-    inSlot[slot] = frame;
+  if (inSlot[s0] !== first) {
+    decodeFrameInto(loop, first, data, s0 * KEPT_SIZE.x, width);
+    inSlot[s0] = first;
+    changed = true;
+  }
+  if (inSlot[s1] !== next) {
+    decodeFrameInto(loop, next, data, s1 * KEPT_SIZE.x, width);
+    inSlot[s1] = next;
+    changed = true;
+  }
+  if (inSlot[STILL.slot] !== STILL.frame) {
+    decodeFrameInto(loop, STILL.frame, data, STILL.slot * KEPT_SIZE.x, width);
+    inSlot[STILL.slot] = STILL.frame;
     changed = true;
   }
   if (changed) flamesVolume.needsUpdate = true;
