@@ -13,6 +13,7 @@ import { input } from '../core/input';
 import { holdRevive } from './coop';
 import type { Shadow, TextStyle } from './overlay/paint';
 import { shownOnPage } from './kit/shownOnPage';
+import { cachedId } from './domCache';
 
 const INK = '#e6dcc8';
 const GOLD = '#ffe6a0';
@@ -117,8 +118,18 @@ function makePrompt(page: HTMLElement): Prompt {
   return { root, box, words, bar: barIn(box, PROMPT_BAR, 3), page };
 }
 
+let cachedPromptEl: HTMLElement | null = null;
+let promptHudChildren = -1;
+
 function followPrompt(): void {
-  const page = document.querySelector<HTMLElement>('#hud .rvprompt');
+  const hud = cachedId('hud');
+  if (!hud) return;
+  const count = hud.children.length;
+  if ((!cachedPromptEl || !cachedPromptEl.isConnected) && count !== promptHudChildren) {
+    promptHudChildren = count;
+    cachedPromptEl = hud.querySelector<HTMLElement>('.rvprompt');
+  }
+  const page = cachedPromptEl;
   if (!page) return;
   page.classList.toggle('kit-mirror', true);
   const shows = shownOnPage(page);
@@ -236,7 +247,7 @@ function makeRevive(page: HTMLButtonElement): Revive {
 }
 
 function followRevive(): void {
-  const page = document.getElementById('btn-revive') as HTMLButtonElement | null;
+  const page = cachedId<HTMLButtonElement>('btn-revive');
   if (!page) return;
   const shows = shownOnPage(page);
   if (!revive && !shows) return;

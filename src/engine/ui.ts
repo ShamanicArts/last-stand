@@ -134,9 +134,13 @@ function putNumSides(f: Float32Array, at: number, sides: Sides<number>, scale: n
   }
 }
 
+/** Reusable scratch buffers for `styleFloats` / `lookFloats` (all callers hand the slice synchronously to WASM). */
+const styleScratch = new Float32Array(STYLE_FLOATS);
+const lookScratch = new Float32Array(LOOK_FLOATS);
+
 /** A layout as Bulwark reads it, every px of the reference layout `scale` of the UI's own. */
 export function styleFloats(s: PanelStyle, scale: number): Float32Array {
-  const f = new Float32Array(STYLE_FLOATS).fill(NaN);
+  const f = styleScratch.fill(NaN);
   f[0] = s.display === 'none' ? 3 : 0;
   f[1] = s.position === 'absolute' ? 1 : 0;
   f[2] = DIRECTION[s.direction ?? 'row'];
@@ -173,7 +177,7 @@ export function styleFloats(s: PanelStyle, scale: number): Float32Array {
 
 /** A look as Bulwark reads it, every px of the reference layout `scale` of the UI's own. */
 export function lookFloats(l: PanelLook, scale: number): Float32Array {
-  const f = new Float32Array(LOOK_FLOATS).fill(NaN);
+  const f = lookScratch.fill(NaN);
   const top = Array.isArray(l.fill) ? l.fill[0] : l.fill;
   const bottom = Array.isArray(l.fill) ? l.fill[1] : undefined;
   const tc = rgba(top ?? 'transparent');

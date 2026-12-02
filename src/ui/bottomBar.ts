@@ -24,6 +24,7 @@ import { holdLayout, type Length } from '../engine/ui';
 import { HOTBAR_HEIGHT, followHotbar, hotbarWidth, makeHotbar, pageHotbarWidth, type Hotbar } from './hotbarPanel';
 import { FRENZY_BLEED, frenzyKey, frenzyOf, frenzySize, paintFrenzy } from './frenzyPips';
 import { shownOnPage } from './kit/shownOnPage';
+import { cachedId } from './domCache';
 
 const FRAME = '#a07c46';
 const FRAME_DARK = '#4a3620';
@@ -352,21 +353,27 @@ function followToggle(toggle: NonNullable<Drawn['toggle']>, bag: boolean): void 
 const boundSlots = new WeakSet<Panel>();
 
 /** A slot of the key bar shown as the book binds it: picked, dragged over, or ringed while a drag is under way. */
+let hasBoundSlots = false;
+
 function followBinding(bar: Hotbar, bag: boolean): void {
+  if (!bag && !hasBoundSlots) return;
   const bc = document.body.classList;
   const dragging = bag && (bc.contains('lo-drag-book') || bc.contains('lo-drag-slot'));
+  let any = false;
   for (const slot of bar.slots) {
     const looks = slot.page.classList;
     const lit = bag && (looks.contains('picking') || looks.contains('over'));
     const mark = lit ? PICKED : dragging ? DROPPABLE : null;
     if (mark) {
       boundSlots.add(slot.root);
+      any = true;
       slot.root.look({ border: mark.border, shadow: mark.shadow });
     } else if (boundSlots.has(slot.root)) {
       boundSlots.delete(slot.root);
       slot.root.look({ border: '#000', shadow: undefined });
     }
   }
+  hasBoundSlots = any;
 }
 
 /** The key bar's slots and chevron as the pointer finds them with the bag open (`kit/forward.ts`): the page's
@@ -402,10 +409,10 @@ function followBar(bar: DrawnBar): void {
   const page = bar.pageEl;
   if (!page) return;
   easeTo(bar.filled, shareOf(bar.fillEl));
-  bar.fillClip.style({ width: bar.inner.w * easedNow(bar.filled) });
+  bar.fillClip.style({ width: Math.round(bar.inner.w * easedNow(bar.filled) * 2) * 0.5 });
   if (bar.lagClip) {
     easeTo(bar.lag, shareOf(bar.lagEl), LAG_WAIT);
-    bar.lagClip.style({ width: bar.inner.w * easedNow(bar.lag) });
+    bar.lagClip.style({ width: Math.round(bar.inner.w * easedNow(bar.lag) * 2) * 0.5 });
   }
   // (none where the bar's too narrow for them: `NARROW.words`)
   const words = bar.fit.label && bar.fit.w < NARROW.words ? '' : bar.txtEl?.textContent ?? '';
@@ -441,7 +448,7 @@ function pageShows(page: HTMLElement): boolean {
 
 /** The bottom bar brought up to the page's each frame: made for the desktop or touch, shown as it is. */
 function follow(): void {
-  const page = document.getElementById('bottombar');
+  const page = cachedId('bottombar');
   if (!page) return;
   const shows = pageShows(page);
   if (!drawn && !shows) return;
@@ -478,7 +485,7 @@ function follow(): void {
   followBar(d.energy);
   d.life.ring.show(!bare);
   d.energy.ring.show(!bare);
-  const bar = document.getElementById('hotbar');
+  const bar = cachedId('hotbar');
   if (d.hotbar && d.spacer && bar) {
     followHotbar(d.hotbar, bar);
     followBinding(d.hotbar, bag);
@@ -492,7 +499,7 @@ function follow(): void {
   // (over the book with it open over the bar: main's `.bb-above` stacks the pips over it)
   const book = bag ? holdLayout(bagBookHeight) : 0;
   if (!d.touch) d.frenzyAt.style({ margin: [0, 0, 6 + (book > 0 ? book + 6 : 0), 0] });
-  followFrenzy(d.frenzy, d.frenzyArt, document.getElementById('frenzy'));
+  followFrenzy(d.frenzy, d.frenzyArt, cachedId('frenzy'));
 }
 
 /** How far each bar's fill is drawn now, a share of its well (the lab holds them to the page's), if it's drawn. */

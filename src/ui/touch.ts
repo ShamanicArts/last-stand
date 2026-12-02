@@ -28,6 +28,7 @@ import { uiScales } from './scale';
 import { fullScreenChosen, leaveFullScreen } from './autoFullScreen';
 import { copyPerfReportAt, perfHudAt } from './perfHud';
 import { dragOverlays, dropOverlays, grabOverlays } from './overlayPlace';
+import { cachedId } from './domCache';
 import type { SkillDef, SkillKey } from '../types';
 import type { VillageObject } from '../data/village';
 
@@ -402,9 +403,10 @@ function giveUp(p: Press): void {
 /** The village's row shown (`on`), Use naming what it would do, or hidden with nothing near; the page touched only
  *  when either changes. */
 function updateVillageRow(on: boolean): void {
+  if (!on && !villageShown && !useSays) return;
   if (on !== villageShown) {
     villageShown = on;
-    $('#touch-village').classList.toggle('hidden', !on);
+    cachedId('touch-village')?.classList.toggle('hidden', !on);
   }
   const offered = on ? useOffered() : null;
   const near = on && !offered ? village.near() : null;
@@ -426,17 +428,22 @@ function holdOverlays(): void {
   if (!stick?.onPerf || stick.far || stick.holds || performance.now() - stick.t0 < HOLD_MS) return;
   stick.holds = true;
   input.stick.x = input.stick.y = 0;
-  $('#touch-stick').classList.remove('on');
+  cachedId('touch-stick')?.classList.remove('on');
   grabOverlays(stick.x0, stick.y0);
 }
 
+let touchShown: boolean | null = null;
+
 export function updateTouch(dt: number): void {
-  const menu = $('#menu');
+  const menu = cachedId('menu')!;
   const show = input.touchMode && !G.menuOpen && (G.mode === 'run'
     ? !!G.run && G.player.active
     : menu.classList.contains('stowed'));
 
-  $('#touch').classList.toggle('hidden', !show);
+  if (show !== touchShown) {
+    touchShown = show;
+    cachedId('touch')!.classList.toggle('hidden', !show);
+  }
   updateVillageRow(show && G.mode === 'menu' && village.active());
   if (!show && (presses.size || stick || released)) {
     for (const press of presses.values()) giveUp(press);

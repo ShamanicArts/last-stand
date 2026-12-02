@@ -30,6 +30,7 @@ import { anchorLabel, promptArt } from '../../floaters';
 import { ORDER, type Label } from '../../overlay/layer';
 import { CLASSES } from '../../../data/classes';
 import { sfx } from '../../../core/audio';
+import { idOpen } from '../../domCache';
 import type { Player } from '../../../entities/player';
 import type { Item, Slot } from '../../../types';
 
@@ -57,7 +58,7 @@ let near: Player | null = null;
 let prompt: Label | null = null;
 
 /** Whether the window is up. */
-export const inspectOpen = (): boolean => !$('#inspect').classList.contains('hidden');
+export const inspectOpen = (): boolean => idOpen('inspect');
 dialog({ open: inspectOpen, close: () => closeInspect() });
 
 /** Whether the window may stay up: the lobby, its hero up and walking it, nothing open over it. */

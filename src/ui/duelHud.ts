@@ -4,19 +4,25 @@
 import { G } from '../state';
 import { duelOn, fighters, sideName, sideOf, type DuelState } from '../game/duel';
 import { readying } from '../net/role';
+import { cachedId } from './domCache';
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string): T => document.querySelector<T>(s)!;
 
 let shown = '';
+let wasDuel: boolean | null = null;
 
 /** The duel's bits shown as it stands, or put away when none is fought. */
 export function updateDuelHud(): void {
   const d = duelOn();
-  $('#hud').classList.toggle('duel', !!d);
-  const bar = $('#duel-score');
-  bar.classList.toggle('hidden', !d);
+  const on = !!d;
+  if (!on && wasDuel === false && !shown) return;
+  if (on !== wasDuel) {
+    wasDuel = on;
+    cachedId('hud')!.classList.toggle('duel', on);
+    cachedId('duel-score')!.classList.toggle('hidden', !on);
+  }
   if (!d) {
-    if (shown) { shown = ''; $('#duel-result').classList.add('hidden'); $('.gem-label').textContent = 'Wave'; }
+    if (shown) { shown = ''; cachedId('duel-result')!.classList.add('hidden'); $('.gem-label').textContent = 'Wave'; }
     return;
   }
   const left = Math.ceil(d.timer);

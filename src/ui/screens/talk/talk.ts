@@ -22,6 +22,7 @@ import { showVillageCard } from '../../villageCard';
 import { openPanels } from '../../menus';
 import { FolkFace } from '../../folkFace';
 import { acceptQuest, claimReward, questAvailable, questCount, questDone, questFound, questNeed, questStarted } from '../../../game/hollisQuest';
+import { idOpen } from '../../domCache';
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, root: ParentNode = document): T => root.querySelector<T>(s)!;
 
@@ -66,7 +67,7 @@ function initTalk(onChange: (on: boolean, id: string) => void, onLine: () => voi
 }
 
 /** Whether a talk is up. */
-export const talkOpen = (): boolean => !$('#talk').classList.contains('hidden');
+export const talkOpen = (): boolean => idOpen('talk');
 /** Whether his lines are all shown and the replies offered (a harness reads it). */
 export const talkAnswerable = (): boolean => talkOpen() && shown >= lines.length;
 /** The node the talk is at (a harness reads it). */

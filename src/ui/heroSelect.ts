@@ -22,6 +22,7 @@ import { renderHeroLook } from './heroLook';
 import { openSaves } from './saves';
 import { dropLandscapeAsk, landscapeOnly, whenLandscape } from './landscape';
 import { heroShare, onReadying } from '../game/warm';
+import { idOpen } from './domCache';
 import type { ClassDef, Profile } from '../types';
 
 const $ = <T extends Element = HTMLElement>(s: string, root: ParentNode = document): T => root.querySelector<T>(s)!;
@@ -70,7 +71,7 @@ const PAGES = ['hero', 'look', 'gear', 'attrs'] as const;
 type Page = (typeof PAGES)[number];
 const PAGE_KEY = 'last-stand.hero-page';
 
-export const heroSelectOpen = (): boolean => !$('#heroes').classList.contains('hidden');
+export const heroSelectOpen = (): boolean => idOpen('heroes');
 
 export function initHeroSelect(h: HeroSelectHooks): void {
   hooks = h;

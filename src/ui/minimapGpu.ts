@@ -163,6 +163,10 @@ export class MinimapGpu {
 
   private readonly enemyPool: DotSlot[] = [];
   private enemyUsed = 0;
+  private lastEnemyAt = -1;
+  private lastEnemyInRun = false;
+  private lastEnemyYaw = Number.NaN;
+  private lastEnemyInner = -1;
 
   private readonly markPool: RingSlot[] = [];
   private markUsed = 0;
@@ -226,7 +230,20 @@ export class MinimapGpu {
     const cos = Math.cos(bgYaw);
     const sin = Math.sin(bgYaw);
 
-    this.syncEnemies(inRun, S, toPanel, half, cos, sin);
+    const now = G.time;
+    const enemyDue = !inRun !== !this.lastEnemyInRun
+      || this.lastBgYawBin !== this.lastEnemyYaw
+      || inner !== this.lastEnemyInner
+      || this.lastEnemyAt < 0
+      || now - this.lastEnemyAt >= 1 / 30
+      || now < this.lastEnemyAt;
+    if (enemyDue) {
+      this.lastEnemyAt = now;
+      this.lastEnemyInRun = inRun;
+      this.lastEnemyYaw = this.lastBgYawBin;
+      this.lastEnemyInner = inner;
+      this.syncEnemies(inRun, S, toPanel, half, cos, sin);
+    }
     this.syncMarks(inRun, S, bgYaw, toPanel, half, cos, sin);
     this.syncPlayers(inRun, S, bgYaw, toPanel, half, cos, sin);
   }

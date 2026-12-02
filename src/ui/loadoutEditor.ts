@@ -12,6 +12,7 @@ import { hideTooltip } from './tooltip';
 import { isTouch } from './touch';
 import { barLayout } from './menus';
 import { sfx } from '../core/audio';
+import { cachedId } from './domCache';
 import type { SkillKey } from '../types';
 import type { HeldStyle } from '../types';
 
@@ -52,16 +53,25 @@ export function initLoadoutEditor(changed: () => void): void {
   wireHotbar();
 }
 
+let bookHomeBarEl: HTMLElement | null = null;
+
 /** The skill book where the key bar is: over the run's bottom bar (under the Frenzy's pips) on a desktop, in the
  *  loadout's panel over its own row elsewhere. Moved only when its place changes. */
 export function placeBook(): void {
-  const lo = document.getElementById('lo-book')!;
-  const home = barLayout() ? hud().querySelector<HTMLElement>('.bb-book')! : document.getElementById('loadout')!;
+  const lo = cachedId('lo-book')!;
+  const isBar = barLayout();
+  let home: HTMLElement;
+  if (isBar) {
+    if (!bookHomeBarEl || !bookHomeBarEl.isConnected) bookHomeBarEl = hud().querySelector<HTMLElement>('.bb-book');
+    home = bookHomeBarEl!;
+  } else {
+    home = cachedId('loadout')!;
+  }
   if (lo.parentElement === home) return;
   if (home.id === 'loadout') home.prepend(lo);
   else home.appendChild(lo);
   // (switching from desktop `barLayout` to mobile/short reveals `#loadout-bar` and `#spellbook`: bring them up to date)
-  if (!barLayout()) renderLoadoutEditor();
+  if (!isBar) renderLoadoutEditor();
 }
 
 /** Open the skill book over the key bar, or close it (which drops a picked key). */

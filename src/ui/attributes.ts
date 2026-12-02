@@ -15,6 +15,7 @@ import { liveStat, type HealComing, type LiveState, type LiveStat, type StatMod 
 import { unchained } from '../combat/frenzy';
 import { aleBoost, aleLifeShare } from '../game/aleBoost';
 import { ALE } from '../data/tavern';
+import { cachedId } from './domCache';
 import type { Player } from '../entities/player';
 import type { BaseStats, DerivedStats, Profile, SkillDef, StatKey } from '../types';
 
@@ -185,14 +186,18 @@ function cooldownShown(def: SkillDef, p: Player): string {
   return `${Math.round(left / total * 100)}:${left < 1 ? left.toFixed(1) : Math.ceil(left)}`;
 }
 
+let attrsPageEl: HTMLElement | null = null;
+
 /** The local hero's attributes brought up to the moment, while the lobby's Attributes tab shows (each frame, from
  *  main's loop: nothing is read off the page's layout, and a row is written only as it changes). */
 export function updateAttributes(): void {
-  const page = document.querySelector<HTMLElement>('#menu .tab-page[data-page="attrs"]');
-  const menu = document.getElementById('menu')!;
-  const away = menu.classList.contains('stowed') || menu.classList.contains('hidden');
-  if (!page || page.classList.contains('off') || away) return;
-  refreshRows(document.getElementById('stats')!, G.player);
+  const menu = cachedId('menu');
+  if (!menu || menu.classList.contains('stowed') || menu.classList.contains('hidden')) return;
+  if (!attrsPageEl || !attrsPageEl.isConnected) {
+    attrsPageEl = menu.querySelector<HTMLElement>('.tab-page[data-page="attrs"]');
+  }
+  if (!attrsPageEl || attrsPageEl.classList.contains('off')) return;
+  refreshRows(cachedId('stats')!, G.player);
 }
 
 /** Each row of `el` at its live figure for `p`. */

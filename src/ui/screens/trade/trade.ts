@@ -17,6 +17,7 @@ import { isTouch } from '../../touch';
 import { nameOf } from '../../coop';
 import { markNew, renderMenu } from '../../menus';
 import { sfx } from '../../../core/audio';
+import { idOpen } from '../../domCache';
 import type { Item } from '../../../types';
 
 const $ = <T extends Element = HTMLElement>(s: string, root: ParentNode = document): T => root.querySelector<T>(s)!;
@@ -26,7 +27,7 @@ const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt
 const NOTE_SHOWN = 5;
 
 /** Whether the trade window is up. */
-export const tradeOpen = (): boolean => !$('#trade').classList.contains('hidden');
+export const tradeOpen = (): boolean => idOpen('trade');
 // (it takes its own Escape first, main.ts: a trade is cancelled, never put away with the rest)
 dialog({ open: () => tradeOpen() });
 

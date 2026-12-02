@@ -7,7 +7,7 @@
 import { G } from '../../state';
 import { uiScales } from '../scale';
 import { atlasSide, type Slot } from '../overlay/atlas';
-import { Label, atlasRepacks, keepAtlas } from '../overlay/layer';
+import { Label, atlasRepacks, keepAtlas, onFontLoad } from '../overlay/layer';
 import { drawText, measure, shadowReach, type TextStyle } from '../overlay/paint';
 import { acquireLabel, drainIdleLabels, markPoolHidden, markPoolSeen, releaseLabel, textStyleKey } from './labelPool';
 import { normalLine } from './lineHeight';
@@ -696,7 +696,24 @@ export class Panel {
     }
     if (relook) uiRelook(this.id, lookFloats(this.fullLook(), k));
   }
+
+  /** Updates single-line `normalLine` leading once web fonts finish loading so mounted panels do not keep fallback metrics. */
+  refreshLineLead(): void {
+    const text = this.text;
+    if (!text || !text.style || text.align || text.runs || text.style.line) return;
+    const line = normalLine(text.style);
+    const lead = line ? (line - text.h) / 2 : 0;
+    if (text.lead === lead) return;
+    text.lead = lead;
+    layoutGen++;
+    uiRestyle(this.id, this.styleFloats());
+  }
 }
+
+onFontLoad(() => {
+  runsLayoutCache.clear();
+  for (const panel of panels) panel.refreshLineLead();
+});
 
 
 export const panelCount = (): number => panels.size;

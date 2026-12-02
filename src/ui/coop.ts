@@ -26,6 +26,7 @@ import { drawText, measure, OUTLINE, type TextStyle } from './overlay/paint';
 import { renderLobbyOptions } from './menus';
 import { openSaves } from './saves';
 import { isTouch } from './touch';
+import { cachedId } from './domCache';
 import { sfx } from '../core/audio';
 import { lookFacing, viewSettled } from '../core/renderer';
 import { reportLinks, bindReportLinks } from './netHud';
@@ -1394,11 +1395,11 @@ function nearestDowned(others: Player[]): Player | undefined {
 export function hideRunBits(): void {
   // (`toggle` with its state: `add` and `remove` write the attribute whether or not it changes, and run every frame
   // these dirtied the page's styles each frame, every panel's ask of the page laying them out again)
-  $('#hud').classList.toggle('watching', false);
+  cachedId('hud')?.classList.toggle('watching', false);
 
-  $('#down-note').classList.toggle('hidden', true);
-  $('#spectate').classList.toggle('hidden', true);
-  $('#btn-revive').classList.toggle('hidden', true);
+  cachedId('down-note')?.classList.toggle('hidden', true);
+  cachedId('spectate')?.classList.toggle('hidden', true);
+  cachedId('btn-revive')?.classList.toggle('hidden', true);
   marked = null;
   raisePrompt?.classList.toggle('hidden', true);
   shownSecond = -1;
