@@ -8,7 +8,7 @@
 import { Attribute, Geometry, InstancedMesh, Material, Mesh, Node } from '../../engine/api/index.ts';
 import { G } from '../../state';
 import {
-  coarseIndex, detailSettled, farFoeIndex, farIndex, shadowDetailVersion, shadowsWhole, tickDetail,
+  coarseFoeIndex, coarseIndex, detailSettled, farFoeIndex, farIndex, shadowDetailVersion, shadowsWhole, tickDetail,
 } from './shadowDetail';
 
 /** how far from the camera he goes coarse, and how near he comes back whole (m): apart, so he never flips on a line.
@@ -65,15 +65,22 @@ export interface FarDetail {
 
 /** each mesh of a hero's that goes coarse, with its own geometry, whichever it draws now */
 const wholeOf = new WeakMap<Mesh, Geometry>();
-/** each geometry's caster of fewer triangles (`coarseIndex`), made once */
+/** Foe shadow-caster meshes, which simplify with `DETAIL.foeShadow` rather than the close-up hero `DETAIL.shadow`. */
+const foeCaster = new WeakSet<Mesh>();
+/** Returns `mesh`'s original un-coarsened geometry when registered with `farDetail`, or `mesh.geometry` otherwise. */
+export const wholeGeometryOf = (mesh: Mesh): Geometry => wholeOf.get(mesh) ?? mesh.geometry;
+/** Updates `mesh`'s registered whole geometry when a merged caster swaps its shared index mask (`bodyAsOne.ts`). */
+export function setWholeGeometry(mesh: Mesh, geometry: Geometry): void { wholeOf.set(mesh, geometry); }
+/** each geometry's caster of fewer triangles (`coarseIndex` / `coarseFoeIndex`), made once */
 const casterOf = new WeakMap<Geometry, Geometry>();
+/** Meshes that asked for a shadow caster while its simplified index was still pending; redrawn once ready. */
+const castersBuilding = new Map<Geometry, { use: 'shadow' | 'foeShadow'; meshes: Set<Mesh> }>();
+let castersBuildingVersion = -1;
 
 /**
- * The geometry a hero's `mesh` casts its shadow from under the Rust engine: its own vertices under the shadow's
- * fewer triangles (`coarseIndex`), or null where it casts as it's drawn (not a hero's, a card cut by its picture,
- * its fewer triangles not made yet). three cast a hero as one such mesh from inside its own shadow pass
- * (`castAsOne.ts`, taken out with three's drawing of the scene), which the engine never ran: there each piece cast
- * every triangle of his, about 140k a hero at High, into the sun's map each frame.
+ * The geometry a hero's or foe's `mesh` casts its shadow from under the Rust engine: its own vertices under the
+ * shadow's fewer triangles (`coarseIndex` / `coarseFoeIndex`), or null where it casts as it's drawn (not registered,
+ * a card cut by its picture, or its fewer triangles not made yet).
  */
 export function casterGeometry(mesh: Mesh): Geometry | null {
   const whole = wholeOf.get(mesh);
@@ -84,8 +91,19 @@ export function casterGeometry(mesh: Mesh): Geometry | null {
     castersAsked.get(known)?.add(mesh);
     return null;
   }
-  const index = coarseIndex(whole);
-  if (!index) return null;
+  const use = foeCaster.has(mesh) ? 'foeShadow' : 'shadow';
+  const index = use === 'foeShadow' ? coarseFoeIndex(whole) : coarseIndex(whole);
+  if (!index) {
+    if (!detailSettled(whole, use)) {
+      let pending = castersBuilding.get(whole);
+      if (!pending) {
+        pending = { use, meshes: new Set() };
+        castersBuilding.set(whole, pending);
+      }
+      pending.meshes.add(mesh);
+    }
+    return null;
+  }
   const caster = new Geometry();
   for (const name of Object.keys(whole.attributes)) caster.setAttribute(name, whole.attributes[name]);
   caster.setIndex(new Attribute(index, 1));
@@ -102,6 +120,7 @@ export function casterGeometry(mesh: Mesh): Geometry | null {
 /** Whether `mesh`'s caster of fewer triangles is handed over (asked with nothing made): what its records are written
  *  under (`Draws.underOf`), so they're written again as it comes. */
 export function casterHanded(mesh: Mesh): boolean {
+  if (shadowsWhole()) return false;
   const whole = wholeOf.get(mesh);
   const caster = whole && casterOf.get(whole);
   return !!caster && handed.has(caster);
@@ -117,6 +136,18 @@ const castersWaiting: [Mesh, Geometry][] = [];
 
 /** Some of the casters waiting handed over, `left` vertices at most: what's left of it. */
 function handCastersOver(left: number): number {
+  const ver = shadowDetailVersion();
+  if (castersBuilding.size > 0 && castersBuildingVersion !== ver) {
+    castersBuildingVersion = ver;
+    for (const [whole, pending] of castersBuilding) {
+      if (!detailSettled(whole, pending.use)) continue;
+      castersBuilding.delete(whole);
+      const index = pending.use === 'foeShadow' ? coarseFoeIndex(whole) : coarseIndex(whole);
+      if (index) {
+        for (const mesh of pending.meshes) mesh.redraw();
+      }
+    }
+  }
   while (castersWaiting.length && left > 0) {
     const [mesh, caster] = castersWaiting.shift()!;
     if (handed.has(caster)) continue;
@@ -245,6 +276,7 @@ export function farDetail(root: Node | readonly Mesh[], foe = false): FarDetail 
 
   /** The meshes found again (the simplifier has loaded, a harness's hold): each whole meanwhile. */
   const find = (): void => {
+    const wholeChanged = found >= 0 && wasWhole !== shadowsWhole();
     show(false);
     pairs = [];
     waiting = [];
@@ -254,8 +286,28 @@ export function farDetail(root: Node | readonly Mesh[], foe = false): FarDetail 
     const visit = (object: Node): void => {
       const mesh = object as Mesh;
       if (!goesCoarse(mesh)) return;
+      const mat = mesh.material as Material;
       wholeOf.set(mesh, mesh.geometry);
-      const cards = (mesh.material as Material).alphaTest > 0;
+      if (foe && mat.colorWrite === false) foeCaster.add(mesh);
+      if (mat.colorWrite === false) {
+        const use = foe ? 'foeShadow' : 'shadow';
+        if (wasWhole) {
+          if (wholeChanged) mesh.redraw();
+          return;
+        }
+        if (!detailSettled(mesh.geometry, use)) {
+          settled = false;
+          // Kick off simplification immediately so shadow casters don't wait for a later redraw.
+          if (foe) coarseFoeIndex(mesh.geometry);
+          else coarseIndex(mesh.geometry);
+        } else if (!casterHanded(mesh) || wholeChanged) {
+          // Index is ready (or whole-shadows toggled back off): prompt `Draws` to pick up the simplified caster.
+          casterGeometry(mesh);
+          mesh.redraw();
+        }
+        return;
+      }
+      const cards = mat.alphaTest > 0;
       if (!cards && !detailSettled(mesh.geometry, foe ? 'foe' : 'far')) settled = false;
       const fewer = coarseGeometry(mesh.geometry, cards, foe);
       if (!fewer) return;

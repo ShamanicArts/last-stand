@@ -7,7 +7,6 @@ import {
   mergeVertices, Mesh, Node, Quat, Raycaster, Skeleton, SkinnedMesh, Vec2, Vec3,
 } from '../../engine/api/index.ts';
 import * as shapes from '../../engine/api/shapes/index.ts';
-import { sameLooks } from '../../core/materials';
 import { mulberry } from '../../util';
 import { forearmAt, wristOf, type ArmBuild } from './build';
 
@@ -766,7 +765,7 @@ export class Sculpt {
       let top = this.bones[0];
       while (top.parent) top = top.parent;
       top.updateMatrixWorld(true);
-      const skeleton = new Skeleton(this.bones as unknown as Bone[]), twins = new Map<Material, Material>();
+      const skeleton = new Skeleton(this.bones as unknown as Bone[]);
       for (const [parent, m] of this.skins) for (const [mat, list] of m) {
         let g = this.cached?.[i++];
         if (!g) {
@@ -776,14 +775,8 @@ export class Sculpt {
           if (this.kind) g.userData.shared = true;
         }
         made.push(g);
-        // its own copy of the material (kept from three, where one shared with rigid meshes rebuilt its program's
-        // parameters at every switch; the dye and the crowd find it by its looks, models/kitTwin.ts)
-        let sm = twins.get(mat);
-        if (!sm) {
-          twins.set(mat, sm = mat.clone());
-          sameLooks(sm, mat);
-        }
-        const mesh = new SkinnedMesh(g, sm);
+        // Under Bulwark, skinned and rigid meshes share the same engine material directly (no Three.js program clone).
+        const mesh = new SkinnedMesh(g, mat);
         mesh.castShadow = !this.noShadow.has(mat) && g.boundingSphere!.radius > SHADOW_MIN;
         mesh.receiveShadow = true;
         mesh.frustumCulled = false;   // the bounds are the bind pose's

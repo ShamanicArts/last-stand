@@ -5,6 +5,7 @@
 import { Mesh, Node, SkinnedMesh, Vec3 } from './sceneApi.ts';
 import { G } from '../../../src/state';
 import type { Enemy } from '../../../src/entities/enemy';
+import { wholeGeometryOf } from '../../../src/entities/models/farDetail';
 
 /** How far one body's merged vertices lie from its pieces', m. */
 export interface BodyMatch {
@@ -60,12 +61,14 @@ export function matchBody(foe: Enemy, piecesOf: PiecesOf, place: (root: Node) =>
   let worst = '';
   meshes.forEach((mesh, slot) => {
     mesh.skeleton.update();
+    const whole = wholeGeometryOf(mesh);
+    const mergedIndex = (whole.userData.fullIndex as typeof whole.index) ?? whole.index;
     let at = 0;
     for (const piece of lists[slot]) {
       const index = piece.geometry.index;
       const count = index ? index.count : piece.geometry.attributes.position.count;
       for (let i = 0; i < count; i++, at++) {
-        mesh.getVertexPosition(at, _drawn);
+        mesh.getVertexPosition(mergedIndex ? mergedIndex.getX(at) : at, _drawn);
         pieceVertex(piece, index ? index.getX(i) : i, _piece);
         const off = _drawn.distanceTo(_piece);
         vertices++;

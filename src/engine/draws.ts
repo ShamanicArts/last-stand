@@ -509,8 +509,8 @@ export class Draws {
     const whole = to === Infinity && from === 0 && !raw && !set && role !== 'arms' && mesh.castShadow;
     const caster = whole ? casterGeometry(mesh) : null;
     const casterId = caster ? this.geometries.geometryId(caster, look?.position, mesh) : 0;
-    // (unseen, a piece that casts from fewer triangles is in the frame by those alone)
-    if (!(role === 'unseen' && casterId)) {
+    // (unseen or shadow-only, a piece that casts from fewer triangles is in the frame by those alone)
+    if (!((role === 'unseen' || material.colorWrite === false) && casterId)) {
       put(material, from, to === Infinity ? 0 : range.count, geometryId, raw, casterId ? 'none' : 'own');
     }
     if (casterId) {

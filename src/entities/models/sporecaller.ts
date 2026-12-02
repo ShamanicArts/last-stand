@@ -2,7 +2,7 @@
 // underneath, a gaunt pale face with hollow eyes and mouth tendrils; layered robes threaded with glowing
 // mycelium, shelf fungi growing over the shoulders and back, long knotted fingers, spore sacs on the belt,
 // and a gnarled staff whose roots cage a glowing spore pod (the cast origin).
-import { DoubleSide, Geometry, Mesh, Vec3, type Node } from '../../engine/api/index.ts';
+import { DoubleSide, Geometry, Vec3, type Node } from '../../engine/api/index.ts';
 import * as shapes from '../../engine/api/shapes/index.ts';
 import { createKit } from '../../core/materials';
 import { bark, grunge, pbrMaterialMaps, veins } from '../../core/textures';
@@ -166,9 +166,8 @@ export function buildSporecaller(): Model {
   }
   for (let i = 0; i < 3; i++) S.add(shelfGeo(0.045 - i * 0.008), shelf, staff, [Math.cos(i * 2.2) * 0.03, 0.3 + i * 0.13, Math.sin(i * 2.2) * 0.03], [0, -i * 2.2, 0]);
   const tip = joint(staff, 0, 1.12, 0);
-  const podMesh = new Mesh(shapes.icosahedron(0.07, 3).scale(1, 1.25, 1), pod);
-  podMesh.castShadow = false;
-  tip.add(podMesh);
+  const podMesh = joint(tip);
+  S.add(shapes.icosahedron(0.07, 3).scale(1, 1.25, 1), pod, podMesh);
   S.build();
 
   const root = j.root;

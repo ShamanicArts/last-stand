@@ -27,8 +27,9 @@ export function simplifiedIndex(simplify: Simplifier, index: Uint32Array, positi
   if (fewer.length > target * 1.6) {
     const scale = Math.max(simplify.getScale(positions, 3), 1e-6);
     const [sloppy] = simplify.simplifySloppy(index, positions, 3, null, target, detail.sloppy / scale);
-    // (unless it gave up most of the piece: a thin one falls into a cell or two of the grid)
-    if (sloppy.length >= target * 0.6) fewer = sloppy;
+    // (unless it gave up most of a small/thin piece: a thin one falls into a cell or two of the grid; large dense
+    // meshes such as foliage canopies still keep >= 60 triangles so they aren't rejected back to 100% full detail)
+    if (sloppy.length >= Math.min(target * 0.6, 180)) fewer = sloppy;
   }
   return fewer.length <= count * WORTH_UNDER ? fewer.slice() : null;
 }

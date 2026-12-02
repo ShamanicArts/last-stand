@@ -181,8 +181,8 @@ function settle(c: Chunk): void {
 }
 
 export function updateRubble(dt: number): void {
-  // the coals breathe, slowly (about 0.6 Hz)
-  if (coalMat) coalMat.emissiveIntensity = 2.2 + 0.5 * Math.sin(G.time * 3.8);
+  // the coals breathe, slowly (about 0.6 Hz), via glowScale so the material isn't re-described each frame
+  if (coalMat) coalMat.glowScale = 1 + (0.5 / 2.2) * Math.sin(G.time * 3.8);
   for (const k in pools) {
     const pool = pools[k];
     updatePool(pool, dt);
