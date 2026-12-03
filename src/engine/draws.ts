@@ -15,7 +15,7 @@ import type { Geometries } from './geometry';
 import { watchGeometries, watchMaterials } from './watchRules';
 import type { AnyMaterial, Materials } from './materials';
 import { SEE_FLAGS, type SeeKinds } from './seeKinds';
-import { OWN, OWN_FLOATS, OwnNumbers, ownWriterOf } from './ownNumbers';
+import { OWN, OWN_FLOATS, OwnNumbers, kitOf, writeKit } from './ownNumbers';
 import { casterGeometry, casterHanded } from '../entities/models/farDetail';
 
 /** a record's flags (plan.rs) */
@@ -347,11 +347,18 @@ export class Draws {
     if (entry.materials.length === 1 && entry.materials[0].glowScale !== 1) this.writeGlow(entry);
     // (its kit's or its look's own numbers on the node, written each frame: `ownNumbers.ts`)
     for (const material of entry.materials) {
-      const writer = ownWriterOf(material);
-      if (!writer) continue;
-      this.own.hold(node, writer);
-      entry.ownOn = node;
-      break;
+      const kit = kitOf(material);
+      if (kit) {
+        this.own.holdKit(node, kit);
+        entry.ownOn = node;
+        break;
+      }
+      const look = lookOf(material);
+      if (look?.own) {
+        this.own.hold(node, look.own);
+        entry.ownOn = node;
+        break;
+      }
     }
   }
 
@@ -571,9 +578,13 @@ export class Draws {
     r[at + 6] = flags;
     r[at + RAW_INSTANCES] = raw;
     // (kept on a node, the engine writes its node's in their place)
-    const writer = ownWriterOf(material);
-    if (writer) writer(r, at + OWN);
-    else r.fill(0, at + OWN, at + OWN + OWN_FLOATS);
+    const kit = kitOf(material);
+    if (kit) writeKit(kit, r, at + OWN);
+    else {
+      const own = lookOf(material)?.own;
+      if (own) own(r, at + OWN);
+      else r.fill(0, at + OWN, at + OWN + OWN_FLOATS);
+    }
     const skinned = mesh as SkinnedMesh;
     if (skinned.isSkinnedMesh && frame && skinned.bindMode === AttachedBindMode) {
       // (bound where it stands: its world after its world's inverse, as three keeps an attached bind's inverse. By

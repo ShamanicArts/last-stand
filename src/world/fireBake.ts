@@ -505,6 +505,41 @@ export function decodeFrame(baked: BakedFlames, frame: number, out: Uint8Array):
   return out;
 }
 
+/** Decodes frame `frame` directly into a strided 3D atlas `out` at column `colOffset` (row length `KEPT_SIZE.x`,
+ *  row stride `rowStride`), avoiding intermediate buffer copies and per-row `subarray` allocations. */
+export function decodeFrameInto(
+  baked: BakedFlames, frame: number, out: Uint8Array, colOffset: number, rowStride: number,
+): void {
+  const { data, starts } = baked;
+  const end = starts[frame + 1];
+  const rowLen = KEPT_SIZE.x;
+  const rowSkip = rowStride - rowLen;
+  let total = 0;
+  let x = 0;
+  let dst = colOffset;
+  for (let read = starts[frame]; read < end; read++) {
+    const value = data[read];
+    if (value !== 0) {
+      out[dst++] = value;
+      total++;
+      if (++x === rowLen) { x = 0; dst += rowSkip; }
+      continue;
+    }
+    let run = data[++read];
+    total += run;
+    while (run > 0) {
+      const rem = rowLen - x;
+      const take = run < rem ? run : rem;
+      out.fill(0, dst, dst + take);
+      dst += take;
+      x += take;
+      run -= take;
+      if (x === rowLen) { x = 0; dst += rowSkip; }
+    }
+  }
+  if (total !== FRAME_CELLS) throw new Error(`fire: frame ${frame} decoded to ${total} cells, not ${FRAME_CELLS}`);
+}
+
 /** What the fire may take (KB), as the game's own download is about 3 MB (the loop whole on the GPU was 23 MB, and
  *  passed two reviews unmeasured): its loop as it's kept in memory and across visits, and its frames on the GPU.
  *  `npm run fire-bake` and `lab:test` hold it to them. */

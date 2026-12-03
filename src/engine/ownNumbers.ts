@@ -59,46 +59,108 @@ export function ownWriterOf(material: AnyMaterial): OwnWriter | null {
   return look?.own ? (into, at) => look.own!(into, at) : null;
 }
 
-/** A node's writer, and how many meshes drawn on it hold it there. */
-interface Held {
-  writer: OwnWriter;
-  holders: number;
-}
-
-/** The nodes whose records show a kit, each written with its kit's numbers once a frame. */
+/** The nodes whose records show a kit or custom own-numbers writer, stored in dense parallel arrays for zero-alloc
+ *  monomorphic per-frame writes into WASM memory. */
 export class OwnNumbers {
-  private byNode = new Map<number, Held>();
+  private readonly indexByNode = new Map<number, number>();
+  private readonly nodes: number[] = [];
+  private readonly kits: (KitNumbers | null)[] = [];
+  private readonly customs: (OwnWriter | null)[] = [];
+  private readonly holders: number[] = [];
+  private maxNode = -1;
   private view = new Float32Array(0);
 
   constructor(private core: Core) {}
 
+  /** `kit`'s numbers shown on the records drawn on node `node` from now on (inlined without closure indirection). */
+  holdKit(node: number, kit: KitNumbers): void {
+    const idx = this.indexByNode.get(node);
+    if (idx !== undefined) {
+      this.kits[idx] = kit;
+      this.customs[idx] = null;
+      this.holders[idx]++;
+      return;
+    }
+    const at = this.nodes.length;
+    this.indexByNode.set(node, at);
+    this.nodes.push(node);
+    this.kits.push(kit);
+    this.customs.push(null);
+    this.holders.push(1);
+    if (node > this.maxNode) this.maxNode = node;
+  }
+
   /** `writer`'s numbers shown on the records drawn on node `node` from now on. */
   hold(node: number, writer: OwnWriter): void {
-    const held = this.byNode.get(node);
-    if (held) {
-      held.writer = writer;
-      held.holders++;
-    } else {
-      this.byNode.set(node, { writer, holders: 1 });
+    const idx = this.indexByNode.get(node);
+    if (idx !== undefined) {
+      this.kits[idx] = null;
+      this.customs[idx] = writer;
+      this.holders[idx]++;
+      return;
     }
+    const at = this.nodes.length;
+    this.indexByNode.set(node, at);
+    this.nodes.push(node);
+    this.kits.push(null);
+    this.customs.push(writer);
+    this.holders.push(1);
+    if (node > this.maxNode) this.maxNode = node;
   }
 
   /** One of the meshes that held a kit on `node` let go of it; the node's numbers cleared once none holds it. */
   release(node: number): void {
-    const held = this.byNode.get(node);
-    if (!held || --held.holders > 0) return;
-    this.byNode.delete(node);
+    const idx = this.indexByNode.get(node);
+    if (idx === undefined || --this.holders[idx] > 0) return;
+    this.indexByNode.delete(node);
+    const last = this.nodes.length - 1;
+    if (idx !== last) {
+      const movedNode = this.nodes[last];
+      this.nodes[idx] = movedNode;
+      this.kits[idx] = this.kits[last];
+      this.customs[idx] = this.customs[last];
+      this.holders[idx] = this.holders[last];
+      this.indexByNode.set(movedNode, idx);
+    }
+    this.nodes.pop();
+    this.kits.pop();
+    this.customs.pop();
+    this.holders.pop();
+    if (node === this.maxNode) {
+      let most = -1;
+      const nodes = this.nodes;
+      for (let i = 0; i < nodes.length; i++) if (nodes[i] > most) most = nodes[i];
+      this.maxNode = most;
+    }
     const view = this.viewFor(node);
     view.fill(0, node * OWN_FLOATS, (node + 1) * OWN_FLOATS);
   }
 
   /** Every held node's numbers written as its kit or look stands now. */
   write(): void {
-    let most = -1;
-    for (const node of this.byNode.keys()) if (node > most) most = node;
-    if (most < 0) return;
-    const view = this.viewFor(most);
-    for (const [node, held] of this.byNode) held.writer(view, node * OWN_FLOATS);
+    const count = this.nodes.length;
+    if (count === 0 || this.maxNode < 0) return;
+    const view = this.viewFor(this.maxNode);
+    const nodes = this.nodes;
+    const kits = this.kits;
+    const customs = this.customs;
+    for (let i = 0; i < count; i++) {
+      const at = nodes[i] * OWN_FLOATS;
+      const kit = kits[i];
+      if (kit) {
+        view[at] = kit.uDissolve.value;
+        view[at + 1] = kit.uFrozen.value;
+        view[at + 2] = kit.uChar.value;
+        view[at + 3] = kit.uHit.value;
+        const edge = kit.uEdge.value;
+        view[at + 4] = edge.r;
+        view[at + 5] = edge.g;
+        view[at + 6] = edge.b;
+        view[at + 7] = kit.uShine.value;
+      } else {
+        customs[i]!(view, at);
+      }
+    }
   }
 
   /** The engine's nodes' own numbers, viewed with room for node `node`: adding nodes or growing memory moves them. */

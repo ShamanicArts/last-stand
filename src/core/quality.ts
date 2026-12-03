@@ -18,6 +18,7 @@ import { QUALITY, QUALITY_ORDER, AUTO_QUALITY, type QualityLevel, type QualityPr
 import { setBloomShare, setRenderQuality, setResolutionShare, setShadowInTurns } from './renderer';
 import { setParticleShare } from '../fx/particles';
 import { setFlameSteps } from '../world/fire';
+import { markBodyShadowsDirty } from '../entities/models/bodyAsOne';
 
 import { readCookie, writeCookie } from './cookies';
 import { framesUncapped } from './frameLoop';
@@ -454,13 +455,19 @@ const _s = new Vec3();
 export function applyShadowDetail(root: Node): void {
   const min = QUALITY[level].minCasterRadius;
   root.updateMatrixWorld(true);
+  let changed = false;
   root.traverse((o) => {
     const m = o as Mesh;
     if (!m.isMesh || !(m.userData.casts ??= m.castShadow)) return;   // remember the model's own choice
     if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
     m.getWorldScale(_s);
-    m.castShadow = m.geometry.boundingSphere!.radius * Math.max(_s.x, _s.y, _s.z) >= min;
+    const next = m.geometry.boundingSphere!.radius * Math.max(_s.x, _s.y, _s.z) >= min;
+    if (m.castShadow !== next) {
+      m.castShadow = next;
+      changed = true;
+    }
   });
+  if (changed) markBodyShadowsDirty();
 }
 
 /**

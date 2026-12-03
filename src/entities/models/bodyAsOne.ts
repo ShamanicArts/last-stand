@@ -47,6 +47,11 @@ interface Kind {
 /** A body drawn as one: its meshes, a slot each, and the skeleton they share. */
 interface Drawn {
   meshes: SkinnedMesh[];
+  /** the representative piece mesh for each merged slot (for syncing `castShadow` without a polymorphic getter) */
+  slotPieces: Mesh[];
+  /** last synced `body.castsShadow` and quality shadow generation */
+  bodyCast: boolean;
+  shadowGen: number;
   skeleton: Skeleton;
   /** its pieces left unplaced from frame to frame, none if they're placed */
   unplaced: Mesh[];
@@ -58,6 +63,10 @@ interface Drawn {
   /** its meshes drawn from fewer triangles from afar: its kind's coarse geometry, shared by every body of it */
   far: FarDetail;
 }
+
+/** Incremented when piece-level shadow casting changes (e.g. quality level change in `core/quality.ts`). */
+let shadowGen = 0;
+export function markBodyShadowsDirty(): void { shadowGen++; }
 
 /** A body drawn as one as the engine's nodes take it (`engine/bodies.ts`): its meshes, its joints (the skeleton's
  *  bones, in its order) and how far from its root it reaches. */
@@ -239,8 +248,9 @@ function slotMesh(kind: Kind, slot: number, body: CrowdBody, pieces: Mesh[], ske
   mesh.raycast = () => undefined;
   mesh.receiveShadow = true;
   mesh.layers.mask = piece.layers.mask;
-  // (casting as its pieces do now: the quality's level sets theirs, `core/quality.ts`, and at Very low no foe casts)
-  Object.defineProperty(mesh, 'castShadow', { get: () => piece.castShadow && body.castsShadow, set: () => undefined });
+  // (plain Node `castShadow` property: kept in step by `syncAsOneShadows` without deopting `Node.castShadow` via a
+  // custom getter, and updating it notifies the stage's `redraw` automatically)
+  mesh.castShadow = piece.castShadow && body.castsShadow;
   // (drawn on its body's root's node, shown as it is and culled there by the body's reach: `engine/draws.ts`)
   mesh.userData.drawnOn = model.root;
   mesh.userData.reach = kind.reach + REACH_SLACK + SHADOW_MARGIN;
@@ -279,7 +289,11 @@ export function drawAsOne(body: CrowdBody): boolean {
   for (const piece of unplaced) leaveUnplaced(piece);
   const far = farDetail(meshes, true);
   const reach = kind.reach + REACH_SLACK + SHADOW_MARGIN;
-  drawn.set(body, { meshes, skeleton, unplaced, pieces, layers, reach, far });
+  const slotFromPieces = kind.slotFrom.map((idx) => pieces[idx]);
+  drawn.set(body, {
+    meshes, slotPieces: slotFromPieces, bodyCast: body.castsShadow, shadowGen, skeleton, unplaced, pieces, layers,
+    reach, far,
+  });
   return true;
 }
 
@@ -337,6 +351,24 @@ export function slotPieces(body: CrowdBody): Mesh[][] {
 /** Every body drawn as one now, by its key, for the engine's nodes (`engine/bodies.ts`). */
 export function eachAsOne(visit: (body: CrowdBody, one: AsOne) => void): void {
   for (const [body, one] of drawn) visit(body, one);
+}
+
+/** Syncs `castShadow` on merged `as one` meshes only for bodies whose `castsShadow` flipped or after a quality change;
+ *  returns the count of active merged bodies. */
+export function syncAsOneShadows(force = false): number {
+  const gen = shadowGen;
+  for (const [body, one] of drawn) {
+    const casts = body.castsShadow;
+    if (!force && one.bodyCast === casts && one.shadowGen === gen) continue;
+    one.bodyCast = casts;
+    one.shadowGen = gen;
+    const meshes = one.meshes;
+    const pieces = one.slotPieces;
+    for (let i = 0; i < meshes.length; i++) {
+      meshes[i].castShadow = casts && pieces[i].castShadow;
+    }
+  }
+  return drawn.size;
 }
 
 /** What the bodies' meshes hang under, if any hang yet: the engine's nodes draw them, and hide it from its walk. */
