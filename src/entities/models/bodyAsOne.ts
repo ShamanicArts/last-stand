@@ -16,6 +16,7 @@ import {
 import { G } from '../../state';
 import { CROWD_LAYER } from '../../core/layers';
 import { tunable } from '../../core/tuning';
+import { syncCrowdUnder } from '../../engine/crowd';
 import { mulberry } from '../../util';
 import type { Model } from '../../types';
 import { baseOf, castsOf, piecesOf, placeAll, turnAll, type CrowdBody } from './crowd';
@@ -579,6 +580,7 @@ function placedAgain(piece: Mesh): void {
  * pieces asks for this first (an arrow's ray, the aim's, the outline). A skinned piece's bind is kept attached.
  */
 export function placeUnplaced(root: Node): void {
+  syncCrowdUnder(root);
   root.traverse((object) => {
     if (!object.userData.unplaced || !object.parent) return;
     if (object.matrixAutoUpdate) object.updateMatrix();

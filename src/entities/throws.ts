@@ -14,6 +14,7 @@
 // judges its own hero alone: hurt where `hurtPlayer` allows, rooted by its own game. A partner's copy is shown held
 // as this game sees the vine reach it.
 import { Node, Vec3 } from '../engine/api/index.ts';
+import { syncCrowdUnder } from '../engine/crowd';
 import { G } from '../state';
 import { ENEMIES, type EnemyId } from '../data/enemies';
 import { hurtPlayer, type Attacker } from '../combat/damage';
@@ -133,7 +134,10 @@ const throwOf = (id: number): { foe: Enemy | null; def: ThrowDef | undefined } =
 /** Where enemy `e` lets go of a throw: its throwing hand, or over its shoulder. */
 export function releaseFrom(e: Enemy, out: Vec3): Vec3 {
   const hand = e.model.joints?.handR;
-  if (hand) return hand.getWorldPosition(out);
+  if (hand) {
+    syncCrowdUnder(e.model.root);
+    return hand.getWorldPosition(out);
+  }
   return out.set(e.pos.x, e.height * 0.9, e.pos.z);
 }
 

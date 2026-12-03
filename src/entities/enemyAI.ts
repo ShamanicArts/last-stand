@@ -3,6 +3,7 @@
 // An enemy goes for its target (e.target, the nearest player in the fight). What its attacks look
 // like goes through `fx`, which co-op guests replay: their copies of the enemies don't think.
 import { Vec3 } from '../engine/api/index.ts';
+import { syncCrowdUnder } from '../engine/crowd';
 import { G } from '../state';
 import { DAMAGE_COLORS, FOE_SPACE, FRIENDLY_FIRE, partyScale, STRIKE_MOVING } from '../data/balance';
 import { foeFire, foesFire } from '../combat/foeFire';
@@ -323,8 +324,10 @@ function fireBolt(e: Enemy, angleOffset = 0, lead = true): void {
   if (!e.def.projectile) return;
   const p = e.target!;
   const origin = new Vec3();
-  if (e.model.tip) e.model.tip.getWorldPosition(origin);
-  else origin.set(e.pos.x, e.height * 0.6, e.pos.z);
+  if (e.model.tip) {
+    syncCrowdUnder(e.model.root);
+    e.model.tip.getWorldPosition(origin);
+  } else origin.set(e.pos.x, e.height * 0.6, e.pos.z);
   const tx = p.pos.x + (lead ? p.vel.x * 0.35 : 0), tz = p.pos.z + (lead ? p.vel.z * 0.35 : 0);
   fx('bolt', e.id, origin.x, origin.z, Math.atan2(tx - origin.x, tz - origin.z) + angleOffset, e.damage, origin.y);
 }

@@ -14,6 +14,7 @@ import { addEffect } from './effects';
 import { arrowGeometry, arrowLite, ARROW } from '../entities/models/bow';
 import { hullHit } from '../entities/models/hulls';
 import { placeUnplaced } from '../entities/models/bodyAsOne';
+import { syncCrowdFor } from '../engine/crowd';
 import { groundHeight } from '../world/ground';
 import { pavedAt } from '../world/villagePlan';
 import { basinTop, FOUNTAIN } from '../world/fountain';
@@ -177,6 +178,7 @@ function remove(s: Spent): void {
 
 function write(s: Spent): void {
   if (s.mode === 'body') {
+    syncCrowdFor(s.on!);
     _m.multiplyMatrices(s.on!.matrixWorld, s.local!);
     s.p.setFromMatrixPosition(_m);
     if (s.fade >= 0) { _m.decompose(s.p, s.q, _s); s.tip.copy(s.p).addScaledVector(_d.copy(FWD).applyQuaternion(s.q), ARROW / 2); }
@@ -248,6 +250,7 @@ function dissolveMote(s: Spent): void {
 
 /** An arrow riding a body lets go: it falls from where it was. */
 function release(s: Spent): void {
+  syncCrowdFor(s.on!);
   _m.multiplyMatrices(s.on!.matrixWorld, s.local!);
   _m.decompose(s.p, s.q, _s);
   s.on = s.local = s.gone = undefined;

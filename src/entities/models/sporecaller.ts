@@ -3,6 +3,7 @@
 // mycelium, shelf fungi growing over the shoulders and back, long knotted fingers, spore sacs on the belt,
 // and a gnarled staff whose roots cage a glowing spore pod (the cast origin).
 import { DoubleSide, Geometry, Vec3, type Node } from '../../engine/api/index.ts';
+import { syncCrowdUnder } from '../../engine/crowd';
 import * as shapes from '../../engine/api/shapes/index.ts';
 import { createKit } from '../../core/materials';
 import { bark, grunge, pbrMaterialMaps, veins } from '../../core/textures';
@@ -209,6 +210,7 @@ export function buildSporecaller(): Model {
     acc += st.dt;
     if (st.dead < 0 && acc > 0.1) {
       acc = 0;
+      syncCrowdUnder(root);
       j.head.getWorldPosition(wp);
       particles.glow.spawn({
         x: wp.x + (Math.random() - 0.5) * 0.6, y: wp.y + 0.05, z: wp.z + (Math.random() - 0.5) * 0.6,

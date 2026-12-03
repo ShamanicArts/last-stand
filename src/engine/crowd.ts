@@ -39,6 +39,8 @@ export class CrowdBody {
   /** the crowd's tables' layout its rows were viewed in (`Crowd.layout`) */
   private viewedIn = -1;
   private dropped = false;
+  /** True after `Crowd.pose()` updates this body in WASM until JS pulls its joint locals via `sync()`. */
+  stale = false;
 
   constructor(private readonly crowd: Crowd, readonly id: number, readonly nodes: readonly Node[]) {}
 
@@ -83,9 +85,24 @@ export class CrowdBody {
     return this.dropped ? 1 : this.crowd.engine.crowd_cadence(this.id);
   }
 
+  /** Pull the engine's latest posed joint transforms into this body's JS nodes on demand. */
+  sync(): void {
+    if (!this.stale || this.dropped) return;
+    this.stale = false;
+    const locals = this.crowd.locals();
+    if (!locals) return;
+    const nodes = this.nodes;
+    for (let i = 1; i < nodes.length; i++) {
+      const node = nodes[i];
+      const id = node.engineId;
+      if (id !== NONE && (id + 1) * LOCAL <= locals.length) node.takeLocal(locals, id * LOCAL);
+    }
+  }
+
   /** Let go: its nodes are the game's again, standing as last posed. */
   drop(): void {
     if (this.dropped) return;
+    this.sync();
     this.dropped = true;
     this.crowd.drop(this);
   }
@@ -95,6 +112,10 @@ export class CrowdBody {
 export class Crowd {
   private programs = new Map<string, number>();
   private bodies: (CrowdBody | null)[] = [];
+  /** Lookup from a body's root node (`nodes[0]`) to its `CrowdBody` for O(1) lazy joint sync. */
+  private byRoot = new Map<Node, CrowdBody>();
+  /** Callback from `Stage` that returns a fresh view of engine node locals (re-created after WASM memory growth). */
+  private readLocals: (() => Float32Array) | null = null;
   /** the bodies asked to be posed this frame, by id */
   private asked: number[] = [];
   private flags: Uint8Array = new Uint8Array(0);
@@ -160,7 +181,38 @@ export class Crowd {
     if (body.feet) this.engine.crowd_shape(id, Float64Array.from(body.feet));
     const made = new CrowdBody(this, id, body.nodes);
     this.bodies[id] = made;
+    if (body.nodes.length > 0) this.byRoot.set(body.nodes[0], made);
     return made;
+  }
+
+  /** Fresh view of the engine's node locals buffer, or null before the first `pose()` call. */
+  locals(): Float32Array | null {
+    return this.readLocals ? this.readLocals() : null;
+  }
+
+  /** Sync any stale crowd body containing `node` (walks up ancestors to `model.root`; for lodged arrows/limbs). */
+  syncFor(node: Node): void {
+    for (let cur: Node | null = node; cur; cur = cur.parent) {
+      const body = this.byRoot.get(cur);
+      if (body) {
+        body.sync();
+        return;
+      }
+    }
+  }
+
+  /** Sync any stale crowd body whose root is `root` or a direct child of `root` (e.g. `enemy.obj` -> `model.root`). */
+  syncUnder(root: Node): void {
+    const direct = this.byRoot.get(root);
+    if (direct) {
+      direct.sync();
+      return;
+    }
+    const children = root.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = this.byRoot.get(children[i]);
+      if (child) child.sync();
+    }
   }
 
   /** Body `id` posed this frame. */
@@ -173,26 +225,26 @@ export class Crowd {
   drop(body: CrowdBody): void {
     this.engine.crowd_drop(body.id);
     this.bodies[body.id] = null;
+    if (body.nodes.length > 0 && this.byRoot.get(body.nodes[0]) === body) this.byRoot.delete(body.nodes[0]);
     const at = this.asked.indexOf(body.id);
     if (at >= 0) this.asked.splice(at, 1);
   }
 
-  /** Every asked body posed onto its nodes (the stage's, after it wrote the frame's), and each one's joints taken back
-   *  into its nodes; asked again next frame or not posed. */
+  /** Every asked body posed onto its nodes in WASM; JS joint readback is deferred until a reader calls `sync()` or
+   *  `syncCrowdUnder()` (arrow rays, bolt tips, outlines, or death ragdoll handoff). */
   pose(localsNow: () => Float32Array): void {
+    this.readLocals = localsNow;
     if (this.asked.length === 0) {
       this.posed = 0;
       return;
     }
     this.posed = this.engine.pose_crowd();
-    const locals = localsNow();
     const flags = this.flagsNow();
-    for (const id of this.asked) {
+    for (let i = 0; i < this.asked.length; i++) {
+      const id = this.asked[i];
       flags[id] = 0;
       const body = this.bodies[id];
-      if (!body) continue;
-      const nodes = body.nodes;
-      for (let i = 1; i < nodes.length; i++) nodes[i].takeLocal(locals, nodes[i].engineId * LOCAL);
+      if (body) body.stale = true;
     }
     this.asked.length = 0;
   }
@@ -225,6 +277,16 @@ export function engineCrowd(inputs: number, outputs: number): Crowd | null {
   }
   if (made.inputsEach !== inputs || made.outputsEach !== outputs) throw new Error('crowd: asked with other counts');
   return made;
+}
+
+/** Pull any stale WASM-posed crowd joints under `root` into JS nodes before reading joint/piece world matrices. */
+export function syncCrowdUnder(root: Node): void {
+  made?.syncUnder(root);
+}
+
+/** Pull any stale WASM-posed crowd joints for the body owning `node` (walking up from a limb/joint to `model.root`). */
+export function syncCrowdFor(node: Node): void {
+  made?.syncFor(node);
 }
 
 /** A node's numbers as the engine's crowd takes a joint: place, angles, their order, quaternion, size. */
