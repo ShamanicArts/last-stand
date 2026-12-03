@@ -10,7 +10,7 @@ import { Panel, onFrame } from './kit/panel';
 import { standIn } from './kit/press';
 import { input } from '../core/input';
 import type { TextStyle } from './overlay/paint';
-import { minimapDraws } from './hud';
+import { MinimapGpu } from './minimapGpu';
 import { shownOnPage } from './kit/shownOnPage';
 import { holdLayout } from '../engine/ui';
 import { uiScales } from './scale';
@@ -78,6 +78,7 @@ interface Column {
   ring: Panel;
   disk: Panel;
   map: Panel;
+  gpu: MinimapGpu;
   objectives: Panel;
   objText: Panel;
   objBox: Panel;
@@ -93,27 +94,13 @@ let column: Column | null = null;
 /** the page's elements followed */
 let page: {
   wrap: HTMLElement; title: HTMLElement; canvas: HTMLCanvasElement; objectives: HTMLElement; objLine: HTMLElement;
-  spoils: HTMLElement; spCount: HTMLElement; spList: HTMLElement;
+  objTextEl: HTMLElement | null; spoils: HTMLElement; spCount: HTMLElement; spList: HTMLElement;
 } | null = null;
 
 /** The column's panels the training's tracker stands in: its root, and the room under the spoils (none before the
  *  column is drawn). */
 export const minimapColumnPanels = (): { root: Panel; below: Panel } | null =>
   column ? { root: column.root, below: column.below } : null;
-
-/** The minimap's painted picture: the shade inside its rim (`rim` px deep), then the canvas over it, `w` px
- *  across. */
-function paintMap(canvas: HTMLCanvasElement, w: number, rim: number) {
-  return (c: CanvasRenderingContext2D): void => {
-    const r = w / 2;
-    const shade = c.createRadialGradient(r, r, Math.max(0, r - rim), r, r, r);
-    shade.addColorStop(0, 'rgba(0,0,0,0)');
-    shade.addColorStop(1, 'rgba(0,0,0,1)');
-    c.fillStyle = shade;
-    c.fillRect(0, 0, w, w);
-    c.drawImage(canvas, 0, 0, w, w);
-  };
-}
 
 /** The column built for `fit`. */
 function build(fit: Fit): Column {
@@ -132,7 +119,8 @@ function build(fit: Fit): Column {
     fill: WELL, border: fit.bezelColour, radius: fit.disk * z / 2,
   });
   const inner = (fit.disk - 2 * fit.bezel) * z;
-  const map = new Panel(disk, { width: inner, height: inner }, { radius: inner / 2 });
+  const map = new Panel(disk, { width: inner, height: inner, overflow: 'hidden' }, { radius: inner / 2 });
+  const gpu = new MinimapGpu(map);
   const objectives = new Panel(root, {
     alignSelf: 'stretch', margin: [12 * z, 0, 0, 0], padding: [0, 0, 0, 8 * z], direction: 'column',
   });
@@ -153,7 +141,7 @@ function build(fit: Fit): Column {
   });
   const below = new Panel(root, { alignSelf: 'stretch', direction: 'column', alignItems: 'end' });
   return {
-    fit, root, title, ring, disk, map, objectives, objText, objBox, spoils, spCount, spList, chips: [], below,
+    fit, root, title, ring, disk, map, gpu, objectives, objText, objBox, spoils, spCount, spList, chips: [], below,
   };
 }
 
@@ -179,7 +167,9 @@ function chipsOf(list: HTMLElement): { text: string; color: string }[] {
 
 /** The spoils' chips brought up to the page's. */
 function followChips(c: Column): void {
-  const chips = chipsOf(page!.spList);
+  const list = page!.spList;
+  if (list.children.length === 0 && c.chips.length === 0) return;
+  const chips = chipsOf(list);
   const z = c.fit.zoom;
   while (c.chips.length > chips.length) c.chips.pop()!.remove();
   while (c.chips.length < chips.length) c.chips.push(new Panel(c.spList, { shrink: 0 }));
@@ -191,6 +181,7 @@ function follow(): void {
   if (!page) return;
   const fit = fitNow();
   if (column && (column.fit.zoom !== fit.zoom || column.fit.disk !== fit.disk)) {
+    column.gpu.dispose();
     column.root.remove();
     column = null;
   }
@@ -204,7 +195,10 @@ function follow(): void {
   const z = fit.zoom;
   const shown = shows(page.wrap);
   c.root.show(shown);
-  if (!shown) return;
+  if (!shown) {
+    c.gpu.hide();
+    return;
+  }
   c.title.show(fit.told && shows(page.title));
   c.title.say(page.title.textContent ?? '', zoomed(TITLE, z));
   // (its box as last laid out: asked as the frame's panels follow their elements, every one after it was laid out
@@ -212,19 +206,18 @@ function follow(): void {
   const inner = holdLayout(() => c.map.rect());
   if (inner && shows(page.canvas)) {
     const w = fit.disk - 2 * fit.bezel;
-    // (painted at the canvas's own pixels in the atlas and stretched over the disk, never more: at the disk's own,
-    // some 360 at a ratio of 2, the 200 px canvas was painted larger and sent to the GPU from the CPU 30 times a
-    // second, 8% of the page's work at wave 36 with the CPU 4 times slower, #975)
     const own = page.canvas.width / (G.renderer.getPixelRatio() * uiScales.hud);
     const side = MINIMAP_ART.own > 0 ? Math.min(w * z, own) : w * z;
     const rim = RIM_SHADE * side / (w * z);
-    c.map.picture(`minimap ${minimapDraws()} ${side}`, side, side, paintMap(page.canvas, side, rim));
+    c.gpu.update(c.map, w * z, side, rim);
+  } else {
+    c.gpu.hide();
   }
   c.ring.show(shows(page.canvas));
   // (on touch a finger held on it pings there, ui/ping.ts: it takes the pointer then, never the world's)
   c.disk.look({ hits: input.touchMode });
   c.objectives.show(fit.told && shows(page.objectives));
-  c.objText.say(page.objLine.querySelector('.obj-text')?.textContent ?? '', zoomed(OBJ_TEXT, z));
+  c.objText.say(page.objTextEl?.textContent ?? '', zoomed(OBJ_TEXT, z));
   c.objBox.look({ fill: page.objLine.classList.contains('done') ? HIGHLIGHT : 'transparent' });
   c.spoils.show(shows(page.spoils));
   c.spCount.say(page.spCount.textContent ?? '0', zoomed(SP_COUNT, z));
@@ -235,9 +228,11 @@ function follow(): void {
 export function initMinimapColumn(): void {
   const wrap = document.querySelector<HTMLElement>('#minimap-wrap')!;
   const q = <T extends Element = HTMLElement>(selector: string) => wrap.querySelector<T>(selector)!;
+  const objLine = q('.obj-line');
   page = {
     wrap, title: q('.mm-title'), canvas: q<HTMLCanvasElement>('#minimap'), objectives: q('.objectives'),
-    objLine: q('.obj-line'), spoils: q('#spoils'), spCount: q('.sp-count'), spList: q('.sp-list'),
+    objLine, objTextEl: objLine.querySelector<HTMLElement>('.obj-text'),
+    spoils: q('#spoils'), spCount: q('.sp-count'), spList: q('.sp-list'),
   };
   // (the column whole, as the lab reads it and the pause button stands beside it; the tracker is out of sight on its
   // own, as it leaves the column with the bag open)

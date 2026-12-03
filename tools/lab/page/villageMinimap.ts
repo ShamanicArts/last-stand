@@ -6,12 +6,14 @@
 // canvas, its roof to the top (from play: "lets always orient icons north, house icons I mean"). Its canary reads the
 // arrow half a turn off, sets the tracker over the minimap and reads the houses as turned with the camera.
 import { boxOf, type Lab, type Pictured } from './lab';
+import { drawnCanvas } from './pixels';
 import { G } from '../../../src/state';
-import { cameraYaw, turnBy } from '../../../src/core/renderer';
+import { cameraYaw, frameRect, turnBy } from '../../../src/core/renderer';
 import { HOUSES, ROOM_IDS } from '../../../src/data/houses';
 import { COTTAGES } from '../../../src/data/village';
 import { restartTraining, skipTraining } from '../../../src/game/training';
 import { openPanels } from '../../../src/ui/menus';
+import { minimapDrawn } from '../../../src/ui/minimapColumn';
 import { villageMinimapScale } from '../../../src/ui/villageMinimap';
 
 /** the minimap's canvas across (px) */
@@ -52,10 +54,25 @@ function shows(selector: string): boolean {
   return document.querySelector<HTMLElement>(selector)!.checkVisibility();
 }
 
-/** The minimap's pixels as they stand. */
+/** The GPU minimap's rendered inner pixels resampled to canonical `WIDTH x WIDTH` coordinates. */
 function minimapPixels(): ImageData {
-  const canvas = document.querySelector<HTMLCanvasElement>('#minimap')!;
-  return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+  const drawn = minimapDrawn();
+  if (!drawn) return new ImageData(WIDTH, WIDTH);
+  const frame = frameRect();
+  const ratio = frame.width / innerWidth;
+  const { box, bezel } = drawn;
+  const sx = frame.left + (box.x + bezel) * ratio;
+  const sy = frame.top + (box.y + bezel) * ratio;
+  const sw = (box.w - 2 * bezel) * ratio;
+  const sh = (box.h - 2 * bezel) * ratio;
+  const copy = document.createElement('canvas');
+  copy.width = WIDTH;
+  copy.height = WIDTH;
+  const ctx = copy.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(drawnCanvas(), sx, sy, sw, sh, 0, 0, WIDTH, WIDTH);
+  const image = ctx.getImageData(0, 0, WIDTH, WIDTH);
+  for (let k = 3; k < image.data.length; k += 4) image.data[k] = 255;
+  return image;
 }
 
 /** Whether (x, y) of the canvas has the arrow's green near it. */
@@ -117,13 +134,23 @@ function housesTilted(pixels: ImageData, tilt: number): string[] {
   return tilted;
 }
 
-/** The share of the canvas drawn on. */
+/** The share of the minimap disk drawn above its dark well. */
 function shareDrawn(pixels: ImageData): number {
-  let drawn = 0;
-  for (let at = 3; at < pixels.data.length; at += 4) {
-    if (pixels.data[at] > 0) drawn++;
+  const half = pixels.width / 2;
+  const r2 = (half - 4) * (half - 4);
+  let inside = 0;
+  let lit = 0;
+  for (let y = 0; y < pixels.height; y++) {
+    const dy = y + 0.5 - half;
+    for (let x = 0; x < pixels.width; x++) {
+      const dx = x + 0.5 - half;
+      if (dx * dx + dy * dy > r2) continue;
+      inside++;
+      const at = (y * pixels.width + x) * 4;
+      if (Math.max(pixels.data[at], pixels.data[at + 1], pixels.data[at + 2]) > 28) lit++;
+    }
   }
-  return drawn / (pixels.width * pixels.height);
+  return inside ? lit / inside : 0;
 }
 
 /** The tracker against the minimap, as boxes: its problems. */

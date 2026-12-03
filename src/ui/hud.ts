@@ -4,9 +4,8 @@
 import { duelObjective } from './duelHud';
 import { G } from '../state';
 import { input } from '../core/input';
-import { cameraYaw } from '../core/renderer';
 import { rarityCounts } from '../loot/items';
-import { BIOMES, bossOfWave } from '../data/biomes';
+import { bossOfWave } from '../data/biomes';
 import { WAVES } from '../data/waves';
 import { partnerOf } from '../entities/bossKit';
 import { bindTooltip, skillTooltip, updateSkillCost } from './tooltip';
@@ -16,7 +15,7 @@ import { partyDecision, waitingForParty } from './coop';
 import { choiceTaught } from './choiceLesson';
 import { isCoop, readying } from '../net/role';
 import { skillArt } from './skillArt';
-import { drawVillageOnMinimap, villageMinimapScale } from './villageMinimap';
+import { drawVillageOnMinimap } from './villageMinimap';
 import { initMinimapColumn } from './minimapColumn';
 import { initTrainingPanel } from './trainingPanel';
 
@@ -60,6 +59,7 @@ import { drawVillageMap } from './villageMapSheet';
 import { drawGuide } from './guide/guideSheet';
 import { drawDecision } from './decisionPanel';
 import { drawBottomBar } from './bottomBar';
+export { MINIMAP_METRES } from './minimapHooks';
 
 /** querySelector that asserts the element exists (HUD markup is static). */
 const $ = <T extends Element = HTMLElement>(s: string, root: ParentNode = document): T => root.querySelector<T>(s)!;
@@ -73,8 +73,6 @@ let bannerTimer: ReturnType<typeof setTimeout> | undefined;
 /** how many times the banner was shown: the engine's begins again at each (`bannerPanel.ts`) */
 let bannersShown = 0;
 let mmCtx: CanvasRenderingContext2D;
-/** how much larger the hero's arrow is on the village's minimap, which is drawn smaller than a fight's */
-const VILLAGE_ARROW = 1.4;
 
 export function initHud(): void {
   // (the choice first: the badge is drawn over it, as its z-index had it)
@@ -154,11 +152,10 @@ function minimapOut(shown: boolean): void {
 /** The village's frame of the minimap: out while the village takes the hero's input (no panel, map or screen over
  *  it), as in a run, so a player knows it before their first fight. Inside a house (`indoors`) its column stands with
  *  the minimap and the rest of it put away, so a quest's card under it still shows there (ui/questTracker.ts). */
-export function updateVillageMinimap(dt: number, visible: boolean, indoors = false): void {
+export function updateVillageMinimap(_dt: number, visible: boolean, indoors = false): void {
   if (G.mode === 'run') return;
   minimapOut(visible || indoors);
   setIndoors(!visible && indoors);
-  if (visible) tickMinimap(dt);
 }
 
 /** whether the minimap's column stands inside a house, its card alone (as last set) */
@@ -169,17 +166,15 @@ function setIndoors(on: boolean): void {
   $('#minimap-wrap').classList.toggle('indoors', on);
 }
 
-/** The minimap drawn once under the loading screen: its village is drawn into a canvas of its own the first time,
- *  20 ms that held the village's frame up 60 ms as the minimap first showed after the reveal (`npm run stalls --
- *  --scenario boot --js`: `drawVillageOnMinimap`). */
-export function readyMinimap(): void { drawMinimap(); }
-
-/** The minimap drawn when its turn has come: a 200px canvas, so 30 Hz is plenty. */
-function tickMinimap(dt: number): void {
-  minimapT -= dt;
-  if (minimapT > 0) return;
-  minimapT = 1 / 30;
-  drawMinimap();
+/** Warms up the village minimap plan canvas once under the loading screen: its first draw takes ~20 ms, which would
+ *  otherwise stall the first frame after the reveal (`drawVillageOnMinimap`). Live rendering runs on GPU panels in
+ *  `minimapGpu.ts`. */
+export function readyMinimap(): void {
+  const c = mmCtx, W = 200;
+  c.save();
+  c.translate(W / 2, W / 2);
+  drawVillageOnMinimap(c, W);
+  c.restore();
 }
 
 /**
@@ -498,7 +493,7 @@ function setStyle(el: HTMLElement, prop: string, v: string): void {
   if (written.get(el) !== key) { el.style.setProperty(prop, v); written.set(el, key); }
 }
 const pct = (k: number): string => `${(k * 100).toFixed(1)}%`;
-let minimapT = 0, partyT = 0;
+let partyT = 0;
 
 /** The held countdown's line: on the host, who it waits for by name tag (two at the most, else how many: the
  *  party frames say how far each is); on a guest, which isn't told, the players. */
@@ -561,7 +556,6 @@ export function updateHud(): void {
   if (r.phase === 'cleared' && isCoop()) { partyT -= G.dt; if (partyT <= 0) { partyT = 0.25; refreshDecision?.(); } }
 
   updateTarget();
-  tickMinimap(G.dt);
 }
 
 function updateTarget() {
@@ -596,73 +590,4 @@ function bossLine(e: Enemy): string {
   if (!e.warded) return 'Boss';
   const guards = G.enemies.filter((x) => x.guard && x.alive).length;
   return guards ? `Boss · Warded while ${guards} ${guards === 1 ? 'guard stands' : 'guards stand'}` : 'Boss · Warded';
-}
-
-/** how many metres across the minimap shows (its canvas's width) */
-export const MINIMAP_METRES = 64;
-/** what draws on the minimap besides the arena, the foes and the heroes (the pings: ui/ping.ts), under the heroes */
-const minimapHooks: ((c: CanvasRenderingContext2D, S: number) => void)[] = [];
-/** Runs `draw` each time the minimap is drawn, in its turned frame (`S` px a metre, its middle the arena's). */
-export function onMinimap(draw: (c: CanvasRenderingContext2D, S: number) => void): void { minimapHooks.push(draw); }
-
-/** how many times the minimap has been drawn (its picture on the engine's panel is painted again as it changes:
- *  `minimapColumn.ts`) */
-let draws = 0;
-export const minimapDraws = (): number => draws;
-
-function drawMinimap() {
-  draws++;
-  const c = mmCtx, W = 200, inRun = G.mode === 'run';
-  const S = inRun ? W / MINIMAP_METRES : villageMinimapScale(W); // world units -> px
-  c.clearRect(0, 0, W, W);
-  c.save();
-  c.translate(W / 2, W / 2);
-  c.rotate(cameraYaw()); // screen-up on the map is screen-up in the view
-  if (inRun) drawArena(c, S);
-  else drawVillageOnMinimap(c, W);
-  // (the pings: under the heroes, in a run and in the village)
-  for (const draw of minimapHooks) draw(c, S);
-  // player arrows: ours in green, co-op partners in blue
-  for (const p of [...G.players].reverse()) {
-    if (p.away || p.out === 'banked' || p.out === 'watching') continue;
-    c.save();
-    c.translate(p.pos.x * S, p.pos.z * S);
-    c.rotate(-p.facing + Math.PI);
-    // (larger among the village's buildings, and inked round: on a pale roof it was the hardest thing on the map to find)
-    if (!inRun) c.scale(VILLAGE_ARROW, VILLAGE_ARROW);
-    c.fillStyle = p.local ? '#6dffb0' : p.alive ? '#6ab8ff' : '#56627a';
-    c.strokeStyle = 'rgba(0,0,0,.85)'; c.lineWidth = 1.5; c.lineJoin = 'round';
-    c.beginPath(); c.moveTo(0, -6); c.lineTo(4.5, 5); c.lineTo(0, 2.5); c.lineTo(-4.5, 5); c.closePath(); c.stroke(); c.fill();
-    c.restore();
-  }
-  c.restore();
-}
-
-/** A fight's arena on the minimap, `S` px a metre: its boundary, dais and gates, and the foes. */
-function drawArena(c: CanvasRenderingContext2D, S: number): void {
-  // boundary: the crypt's octagon wall or the forest's ring of thicket
-  const mm = BIOMES[G.arena.biome].minimap;
-  c.strokeStyle = 'rgba(200,190,170,.55)'; c.lineWidth = 3;
-  c.fillStyle = 'rgba(60,58,62,.35)';
-  c.beginPath();
-  if (mm.wall === 'circle') c.arc(0, 0, 29 * S, 0, Math.PI * 2);
-  else for (let k = 0; k <= 8; k++) {
-    const a = (k / 8) * Math.PI * 2 + Math.PI / 8, R = 30 * S;
-    k ? c.lineTo(Math.cos(a) * R, Math.sin(a) * R) : c.moveTo(Math.cos(a) * R, Math.sin(a) * R);
-  }
-  c.fill(); c.stroke();
-  // dais
-  c.strokeStyle = 'rgba(200,190,170,.4)'; c.lineWidth = 1.5;
-  c.strokeRect(-5.9 * S, -5.9 * S, 11.8 * S, 11.8 * S);
-  // portals
-  for (const pt of G.arena.portals) {
-    c.fillStyle = mm.portal;
-    c.beginPath(); c.arc(pt.pos.x * S * 1.08, pt.pos.z * S * 1.08, 3.5, 0, Math.PI * 2); c.fill();
-  }
-  // enemies
-  for (const e of G.enemies) {
-    if (!e.alive || e.ally) continue;
-    c.fillStyle = e.boss ? '#c070ff' : e.hero ? '#ffb040' : '#ff3a30';
-    c.beginPath(); c.arc(e.pos.x * S, e.pos.z * S, e.boss ? 5 : e.hero ? 3.5 : 2.2, 0, Math.PI * 2); c.fill();
-  }
 }
