@@ -10,7 +10,7 @@ import { reachOf, readyHulls, type Reach } from './models/hulls';
 import { groundHeight } from '../world/ground';
 import { resolveWorld } from '../world/collision';
 import { beginFoeGridBatch, clearFoeGrid, endFoeGridBatch, trackFoeGridRemove, trackFoeGridStep } from '../world/foeGrid';
-import { trampleProps } from '../world/destructible';
+import { TRAMPLES_FROM, trampleProps } from '../world/destructible';
 import { AI, fx, lured } from './enemyAI';
 import { carrying, flown, HAND_OFF, placeBefore, throwOf, tipOf, tossOf, type Carry, type Toss } from './carry';
 import { lures, type Lure } from '../combat/lures';
@@ -80,6 +80,7 @@ import {
   SWARM_GPU, beginSwarmFrame, canSwarmKind, clearSwarm, endSwarmFrame, ensureSwarmKind, isFeaturedLive,
   pushSwarmAura, pushSwarmFoe, selectFeaturedLive,
 } from './models/swarmBank';
+import { initSwarmWasm, isSwarmWasmActive, stepSwarmWasm, wasmFlowMatches } from './swarmWasm';
 import { bossFrame, bossLook, checkPhase, shareHit, telegraphShare, weakLooks } from './bossKit';
 
 /** a co-op guest's copy's own evade and the host's word of it, coming back, come within this (s) */
@@ -274,6 +275,8 @@ export class Enemy {
   private fxFrozen = 0;
   private fxDissolve = 0;
   private fxChar = 0;
+  /** True when the Rust WASM SoA sidecar should steer this foe directly from the flow field this tick. */
+  wasmFlowSteer = false;
 
   get legLen(): number { return this.unitLegLen; }
   get hasRig(): boolean { return this.ownModel !== null || this.rig !== null; }
@@ -719,6 +722,64 @@ export class Enemy {
     // should break it by simply walking over it")
     trampleProps(this.pos.x, this.pos.z, this.radius);
     resolveWorld(this.pos, this.radius);
+  }
+
+  /** Phase 1 of the Rust WASM SoA tick: timers + AI decisions only (movement/collision/separation runs in WASM).
+   *  Returns `'wasm'` if this foe should be finished after `stepSwarmWasm`, `'done'` if already finished, or `'remove'` if dead. */
+  updatePreWasm(dt: number): 'wasm' | 'done' | 'remove' {
+    const t = G.time;
+    this.wasmFlowSteer = false;
+    if (this.deadT >= 0) return this.updateDeath(dt) ? 'done' : 'remove';
+    if (this.standIn || this.spawning > 0 || this.net || this.carried || this.tossed) {
+      return this.update(dt) ? 'done' : 'remove';
+    }
+
+    this.hitT = Math.max(0, this.hitT - dt * 4);
+    this.chill = Math.max(0, this.chill - dt);
+    this.burning = Math.max(0, this.burning - dt);
+    const frozen = this.frozen > 0, dazed = this.dazed > 0;
+    if (frozen) this.frozen = Math.max(0, this.frozen - dt);
+    if (dazed) this.dazed = Math.max(0, this.dazed - dt);
+    const rooted = this.rooted > 0;
+    if (rooted) this.rooted = Math.max(0, this.rooted - dt);
+    this.ducked = Math.max(0, this.ducked - dt);
+    this.forming = Math.max(0, this.forming - dt);
+    this.weak = Math.max(0, this.weak - dt);
+
+    this.desired.set(0, 0, 0);
+    this.targetFacing = this.facing;
+    if (this.lure && (this.lure.until <= t || !lures.includes(this.lure))) this.lure = null;
+    if (!frozen && !dazed && this.ducked <= 0 && this.pickTarget()) {
+      const farDist2 = this.def.ai === 'melee' ? 144 : this.def.ai === 'slam' ? 256 : 0;
+      const farSwarmer = farDist2 > 0 && this.ecsMode && !this.action && !this.lure
+        && G.enemies.length >= 150 && this.target !== null
+        && (this.target.pos.x - this.pos.x) ** 2 + (this.target.pos.z - this.pos.z) ** 2 > farDist2;
+      if (farSwarmer && ((this.id + swarmFrameNum) & 1) === 1 && wasmFlowMatches(this)) {
+        // Let Rust WASM SoA steer directly from the matching flow field in O(1); seed current velocity as fallback
+        // so an empty/rebuilding flow cell never brakes a moving foe toward zero.
+        this.wasmFlowSteer = true;
+        this.desired.copy(this.vel);
+        this.faceTo(this.target!.pos.x, this.target!.pos.z);
+      } else if (this.lure && !this.def.ignoresLures) {
+        lured(this, this.lure);
+      } else {
+        AI[this.def.ai](this, dt);
+      }
+      this.tickAction(dt);
+      this.cd -= dt;
+    }
+    return 'wasm';
+  }
+
+  /** Phase 3 of the Rust WASM SoA tick: animate/pack GPU swarm instance + updateLooks after WASM moved & separated. */
+  updatePostWasm(dt: number): void {
+    const t = G.time;
+    const frozen = this.frozen > 0;
+    if (this.radius >= TRAMPLES_FROM && !G.arena.room) trampleProps(this.pos.x, this.pos.z, this.radius);
+    const speedK = Math.hypot(this.vel.x, this.vel.z) / Math.max(this.speed, 1e-3);
+    this.animate(frozen && !this.meter ? 0 : dt, frozen ? this.frozenAt : t, Math.min(1, speedK));
+    if (!frozen) this.frozenAt = t;
+    this.updateLooks(dt, t, frozen);
   }
 
   // --- update ------------------------------------------------------------------
@@ -1280,26 +1341,59 @@ function sharedAura(color: number): UnlitMaterial {
   return material;
 }
 
+const wasmPostList: Enemy[] = [];
+const wasmIntegrateSet = new Set<Enemy>();
+
 export function updateEnemies(dt: number): void {
   const list = G.enemies;
   swarmBarsThisFrame = 0;
   deathBurstsThisFrame = 0;
   swarmFrameNum++;
+  initSwarmWasm();
   beginFoeGridBatch(list);
   beginSwarmFrame();
   selectFeaturedLive(list);
   try {
-    for (let i = list.length - 1; i >= 0; i--) {
-      const e = list[i];
-      const ox = e.pos.x, oz = e.pos.z;
-      if (!e.update(dt)) {
-        if (e.ecsMode) e.dispose();
-        else pendingDispose.push(e);
-        list[i] = list[list.length - 1];
-        list.pop();
-        trackFoeGridRemove();
-      } else {
-        trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
+    if (isSwarmWasmActive(list.length)) {
+      wasmPostList.length = 0;
+      wasmIntegrateSet.clear();
+      for (let i = list.length - 1; i >= 0; i--) {
+        const e = list[i];
+        const ox = e.pos.x, oz = e.pos.z;
+        const res = e.updatePreWasm(dt);
+        if (res === 'remove') {
+          if (e.ecsMode) e.dispose();
+          else pendingDispose.push(e);
+          list[i] = list[list.length - 1];
+          list.pop();
+          trackFoeGridRemove();
+        } else if (res === 'wasm') {
+          wasmPostList.push(e);
+          wasmIntegrateSet.add(e);
+        } else {
+          trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
+        }
+      }
+      // Single Rust WASM SoA call: flow steering + velocity integration + obstacle/wall resolve + spatial-hash separation!
+      stepSwarmWasm(list, wasmIntegrateSet, dt);
+      for (let i = 0; i < wasmPostList.length; i++) {
+        wasmPostList[i].updatePostWasm(dt);
+      }
+      wasmPostList.length = 0;
+      wasmIntegrateSet.clear();
+    } else {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const e = list[i];
+        const ox = e.pos.x, oz = e.pos.z;
+        if (!e.update(dt)) {
+          if (e.ecsMode) e.dispose();
+          else pendingDispose.push(e);
+          list[i] = list[list.length - 1];
+          list.pop();
+          trackFoeGridRemove();
+        } else {
+          trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
+        }
       }
     }
   } finally {

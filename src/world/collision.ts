@@ -3,6 +3,7 @@ import { Geometry, Mat4, Vec3 } from '../engine/api/index.ts';
 import { G } from '../state';
 import { FOE_SPACE } from '../data/balance';
 import { separateFoeGrid } from './foeGrid';
+import { wasmSeparatedThisTick } from '../entities/swarmWasm';
 import { groundHeight } from './ground';
 import { state as props, type Prop } from './destructible';
 import { placeBefore, stackBefore } from '../entities/carry';
@@ -234,13 +235,15 @@ export function separateEnemies(ownOnly = false): void {
   const list = G.enemies;
   if (ownOnly && !list.some(placedHere)) return;
   const moves = (e: Enemy): boolean => !ownOnly || placedHere(e);
-  // (the foes each charge carries stacked before its hero first, as they ride)
-  if (list.some((e) => e.carried)) {
+  const hasCarried = list.some((e) => e.carried);
+  if (hasCarried) {
     for (const p of G.players) stackBefore(p, list.filter((e) => e.carried?.by === p && moves(e)));
   }
   // (the bodies pushed apart more than once a frame, `FOE_SPACE.passes`: once, each pair pushed apart left the next
   // pressed into another, and a pack closing on one spot stood heaped there, half inside each other)
-  separateFoeGrid(list, FOE_SPACE.passes, ownOnly, placedHere, stands);
+  if (ownOnly || hasCarried || !wasmSeparatedThisTick()) {
+    separateFoeGrid(list, FOE_SPACE.passes, ownOnly, placedHere, stands);
+  }
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
     // (a foe thrown through the air flies over the others and the players; one under the floor meets none of them)
