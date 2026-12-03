@@ -52,6 +52,14 @@ let _frustumAt = -1;
 export function forgetFrustum(): void { _frustumAt = -1; }
 /** the foes made so far: each one's turn to be posed (`Enemy.poseTurn`) */
 let poseTurns = 0;
+let swarmBarsThisFrame = 0;
+let swarmFrameNum = 0;
+let liveCorpses = 0;
+let deathBurstsThisFrame = 0;
+const MAX_LIVE_CORPSES = 24;
+const SWARM_DISSOLVE_DUR = 0.45;
+const MAX_DISPOSE_PER_FRAME = 10;
+const pendingDispose: Enemy[] = [];
 function inView(x: number, y: number, z: number, r: number): boolean {
   if (_frustumAt !== G.time) {
     _frustumAt = G.time;
@@ -65,6 +73,10 @@ import { joinCrowd as joinPoseCrowd } from './models/pose/crowd';
 import { writeLookInputs, writePoseInputs } from './models/pose/inputs';
 import type { CrowdBody } from '../engine/crowd';
 import { crowdFar, joinCrowd, leaveCrowd } from './models/crowd';
+import {
+  SWARM_GPU, beginSwarmFrame, canSwarmKind, clearSwarm, endSwarmFrame, ensureSwarmKind, isFeaturedLive,
+  pushSwarmFoe, selectFeaturedLive,
+} from './models/swarmBank';
 import { bossFrame, bossLook, checkPhase, shareHit, telegraphShare, weakLooks } from './bossKit';
 
 /** a co-op guest's copy's own evade and the host's word of it, coming back, come within this (s) */
@@ -255,6 +267,12 @@ export class Enemy {
   private poseTurn = poseTurns++;
   /** Staggered cadence accumulator for dense-crowd 30 Hz posing (`CROWD_POSE_BUDGET`). */
   private poseCadence = (this.poseTurn & 1) * (0.5 / 30);
+  /** Whether this foe is currently rendered via the GPU pose-banked swarm batch (`swarmBank.ts`). */
+  private inSwarm = false;
+  private swarmY = 0;
+  private swarmDie = 0;
+  private barSuppressed = false;
+  private readonly unitScale: number;
   readonly height: number;
   /** how far its body reaches, drawn (models/hulls.ts): where the aim looks for it */
   readonly reach: Reach;
@@ -270,6 +288,7 @@ export class Enemy {
   bar: Label | null = null;
   /** composed bar parts updated in place as life changes (zero canvas repaints) */
   private barComposed: ComposedBar | null = null;
+  private barPaintedLife = -1;
   /** training dummies meter damage instead of losing life */
   meter: DamageMeter | null = null;
   /** a boss sharing its life with another (`EnemyDef.shares`): what of the pair's life hits on it took (the host's) */
@@ -304,6 +323,7 @@ export class Enemy {
     this.facing = this.targetFacing = facing ?? Math.atan2(-pos.x, -pos.z);
 
     this.model = standIn?.model ?? buildModel(def.model);
+    this.unitScale = (this.model.root.scale.x || 1) * size;
     // The rising branch skips updateLooks: set the projection before its first crowd row or draw.
     if (this.training && !def.dummy) {
       this.applyProjection();
@@ -318,6 +338,7 @@ export class Enemy {
       readyHulls(this.model.root);
       applyShadowDetail(this.obj);
       joinCrowd(this);
+      if (!this.boss && !def.dummy && !this.training) ensureSwarmKind(typeId, this);
     }
     if (hero || this.boss) {
       const c = this.boss ? def.accent ?? 0x9a40ff : pick(HERO.auraColors);
@@ -351,15 +372,24 @@ export class Enemy {
   createBar(): void {
     // (an encounter's guard's bar shows from its rise, its name over it, and isn't hidden behind props: from play,
     // "Bells need a health bar", to see from the main boss how close each is to falling)
-    this.bar = anchorLabel(ORDER.bar, () => (this.alive && !this.spawning && (this.hero || this.guard || this.life < this.maxLife)
-      ? { x: this.pos.x, y: this.obj.position.y + this.height + 0.35, z: this.pos.z } : null), false, !this.guard);
+    this.bar = anchorLabel(ORDER.bar, () => (this.alive && !this.spawning && !this.barSuppressed && (this.hero || this.guard || this.life < this.maxLife)
+      ? { x: this.pos.x, y: (this.inSwarm ? this.swarmY : this.obj.position.y) + this.height + 0.35, z: this.pos.z } : null), false, !this.guard);
     this.barComposed = null;
   }
 
   /** The bar's fill updated in place when life changes (static track + scaled fill quad, zero repaints). */
   protected paintBar(): void {
     if (!this.bar) return;
+    if (this.inSwarm && !this.boss && !this.hero && !this.guard) {
+      if (this.life >= this.maxLife) { this.barSuppressed = true; return; }
+      if (swarmBarsThisFrame >= 32) { this.barSuppressed = true; return; }
+      this.barSuppressed = false;
+      swarmBarsThisFrame++;
+    } else {
+      this.barSuppressed = false;
+    }
     const share = this.life / this.maxLife;
+    this.barPaintedLife = this.life;
     if (!this.barComposed) {
       const look = this.guard ? { ...GUARD_BAR, name: this.name, nameStyle: FOE_NAME }
         : this.hero ? { ...HERO_FOE_BAR, name: this.name, nameStyle: FOE_NAME } : FOE_BAR;
@@ -708,15 +738,75 @@ export class Enemy {
     const speedSq = this.vel.x * this.vel.x + this.vel.z * this.vel.z;
     if (speedSq < 1e-8) return;
     const speed = Math.sqrt(speedSq);
-    const legs = this.posedBy ?? (this.model.joints?.root.userData.legs as LegIK | undefined);
     const gait = speed * gaitRate(speed, legLength(this.model)) * (this.def.gait ?? 2.3) / 2.3;
+    if (this.inSwarm) {
+      this.phase += dt * gait;
+      return;
+    }
+    const legs = this.posedBy ?? (this.model.joints?.root.userData.legs as LegIK | undefined);
     this.phase = (legs?.setOff(this.phase) ?? this.phase) + dt * gait * (legs?.cadence ?? 1);
   }
 
   animate(dt: number, t: number, move: number): void {
+    const cam = G.camera.position;
+    const ground = groundHeight(this.pos.x, this.pos.z);
+    const curY = this.inSwarm ? this.swarmY : this.obj.position.y;
+    const camDist = Math.hypot(cam.x - this.pos.x, cam.y - curY, cam.z - this.pos.z);
+
+    // Hard featured-live budget (`SWARM_GPU.maxLive` closest foes) for normal enemies when swarm is active.
+    const useSwarm = SWARM_GPU.on > 0
+      && G.enemies.length >= SWARM_GPU.from
+      && this.alive && !this.boss && !this.tossed && !this.spawning
+      && this.deadT < 0 && !this.goneTo && this.forming <= 0 && !this.ducked && !this.def.dummy
+      && !this.training
+      && !isFeaturedLive(this.id)
+      && canSwarmKind(this.type);
+    if (useSwarm) {
+      if (!this.inSwarm) {
+        this.inSwarm = true;
+        this.swarmY = this.obj.position.y;
+        this.model.root.visible = false;
+        if (!this.aura) this.obj.visible = false;
+      }
+      this.swarmY = damp(this.swarmY, ground, 12, G.dt);
+      if (this.aura) {
+        this.obj.position.set(this.pos.x, this.swarmY, this.pos.z);
+      }
+      if (!inView(this.pos.x, this.swarmY + this.height * 0.5, this.pos.z, this.height)) return;
+      const actionKind = this.action
+        ? (this.action.name === 'attack' ? 1 : this.action.name === 'slam' ? 2 : this.action.name === 'throw' ? 3 : 0)
+        : 0;
+      const attackT = actionKind > 0 && this.action
+        ? Math.min(1, this.action.t / Math.max(0.01, this.action.dur))
+        : -1;
+      const u = this.model.kit.u;
+      pushSwarmFoe(
+        this.type,
+        this.pos.x,
+        this.swarmY,
+        this.pos.z,
+        this.facing,
+        this.unitScale,
+        this.phase,
+        move,
+        attackT,
+        t,
+        u.uDissolve.value,
+        u.uFrozen.value,
+        u.uChar.value,
+        this.hitT,
+        actionKind,
+      );
+      return;
+    }
+    if (this.inSwarm) {
+      this.inSwarm = false;
+      this.obj.position.y = this.swarmY;
+      this.model.root.visible = true;
+      this.obj.visible = true;
+    }
     this.obj.position.x = this.pos.x;
     this.obj.position.z = this.pos.z;
-    const ground = groundHeight(this.pos.x, this.pos.z);
     if (this.tossed) this.obj.position.y = ground + this.tossed.y;
     else if (!this.spawning) {
       // (ducked, drawn down into the ground but for its top: entities/evade.ts)
@@ -727,7 +817,6 @@ export class Enemy {
     // (thrown, tipped back about its own side as it flies: turned first, then tipped)
     this.model.root.rotation.set(this.tossed ? tipOf(this.tossed) : 0, this.facing, 0, 'YXZ');
     // (from afar its body drawn from fewer triangles, as a hero's: models/farDetail.ts)
-    const camDist = G.camera.position.distanceTo(this.obj.position);
     crowdFar(this, camDist);
     // the leg IK only where its feet are seen: in view and (on Low) near the player
     const legs = this.model.joints?.root.userData.legs as LegIK | undefined;
@@ -858,6 +947,15 @@ export class Enemy {
     this.alive = false;
     this.life = 0;
     this.deadT = 0;
+    const useSwarmDeath = this.inSwarm && !this.boss && !this.hero && !this.guard
+      && (liveCorpses >= MAX_LIVE_CORPSES || G.enemies.length >= 100);
+    if (this.inSwarm && !useSwarmDeath) {
+      this.inSwarm = false;
+      this.obj.position.set(this.pos.x, this.swarmY, this.pos.z);
+      this.model.root.rotation.set(0, this.facing, 0, 'YXZ');
+      this.model.root.visible = true;
+      this.obj.visible = true;
+    }
     this.carried = null;
     this.tossed = null;
     this.ownFor = -1;
@@ -869,12 +967,21 @@ export class Enemy {
     this.barComposed = null;
     const c = this.auraColor ?? 0x7dffd0;
     const center = new Vec3(this.pos.x, this.height * 0.5, this.pos.z);
-    burst(center, { count: this.boss ? 120 : 26, color: c, speed: this.boss ? 9 : 5, up: 3, life: 0.9, size: 0.3 });
-    smokePuff(this.pos, { count: this.boss ? 20 : 5, size: this.radius * 1.5, sizeEnd: this.radius * 3 });
-    if (this.boss) flash({ color: this.def.accent ?? 0xb070ff, intensity: 80, distance: 20, life: 1.2, pos: center });
-    sfx.enemyDie();
+    if (this.boss || G.enemies.length < 100 || deathBurstsThisFrame < 8) {
+      deathBurstsThisFrame++;
+      burst(center, { count: this.boss ? 120 : 26, color: c, speed: this.boss ? 9 : 5, up: 3, life: 0.9, size: 0.3 });
+      smokePuff(this.pos, { count: this.boss ? 20 : 5, size: this.radius * 1.5, sizeEnd: this.radius * 3 });
+      if (this.boss) flash({ color: this.def.accent ?? 0xb070ff, intensity: 80, distance: 20, life: 1.2, pos: center });
+      sfx.enemyDie();
+    }
     this.fling = fling;
     this.leavePoseCrowd();
+    if (useSwarmDeath) {
+      this.swarmDie = 0.001;
+      if (this.aura) this.aura.visible = false;
+      emit('enemyKilled', this);
+      return;
+    }
     // (its ring fades as it lies: a material of its own from here)
     if (this.auraShared && this.auraMat && this.aura) {
       this.auraMat = this.auraMat.clone();
@@ -882,12 +989,37 @@ export class Enemy {
       this.auraShared = false;
     }
     this.corpse = new Corpse(this, fling);
+    liveCorpses++;
     emit('enemyKilled', this);
   }
 
   /** Its body falling, lying and dissolving (entities/corpse.ts); false once it's gone. */
   updateDeath(dt: number): boolean {
     this.deadT += dt;
+    if (this.swarmDie > 0) {
+      this.swarmDie += dt;
+      if (this.swarmDie >= SWARM_DISSOLVE_DUR) return false;
+      this.swarmY -= dt * 1.1;
+      if (inView(this.pos.x, this.swarmY + this.height * 0.5, this.pos.z, this.height)) {
+        pushSwarmFoe(
+          this.type,
+          this.pos.x,
+          this.swarmY,
+          this.pos.z,
+          this.facing,
+          this.unitScale,
+          this.phase,
+          0,
+          -1,
+          G.time,
+          Math.min(1, this.swarmDie / SWARM_DISSOLVE_DUR),
+          this.model.kit.u.uFrozen.value,
+          this.model.kit.u.uChar.value,
+          0,
+        );
+      }
+      return true;
+    }
     return this.corpse!.update(dt);
   }
 
@@ -895,6 +1027,7 @@ export class Enemy {
   get castsShadow(): boolean { return !this.training && !this.corpse?.fading && !this.goneTo; }
 
   dispose(): void {
+    if (this.corpse) liveCorpses = Math.max(0, liveCorpses - 1);
     leaveCrowd(this);
     this.leavePoseCrowd();
     this.corpse?.dispose();
@@ -929,26 +1062,39 @@ function sharedAura(color: number): UnlitMaterial {
 
 export function updateEnemies(dt: number): void {
   const list = G.enemies;
+  swarmBarsThisFrame = 0;
+  deathBurstsThisFrame = 0;
+  swarmFrameNum++;
   beginFoeGridBatch(list);
+  beginSwarmFrame();
+  selectFeaturedLive(list);
   try {
     for (let i = list.length - 1; i >= 0; i--) {
       const e = list[i];
       const ox = e.pos.x, oz = e.pos.z;
       if (!e.update(dt)) {
-        e.dispose();
-        list.splice(i, 1);
+        pendingDispose.push(e);
+        list[i] = list[list.length - 1];
+        list.pop();
         trackFoeGridRemove();
       } else {
         trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
       }
     }
   } finally {
+    endSwarmFrame();
     endFoeGridBatch();
+  }
+  for (let d = 0; d < MAX_DISPOSE_PER_FRAME && pendingDispose.length > 0; d++) {
+    pendingDispose.pop()!.dispose();
   }
 }
 
 export function clearEnemies(): void {
   for (const e of G.enemies) e.dispose();
   G.enemies.length = 0;
+  while (pendingDispose.length > 0) pendingDispose.pop()!.dispose();
+  liveCorpses = 0;
   clearFoeGrid();
+  clearSwarm();
 }

@@ -15,5 +15,6 @@ export const meshesAsOne: typeof Real.meshesAsOne = () => [];
 export const leaveAsOne: typeof Real.leaveAsOne = () => undefined;
 export const markBodyShadowsDirty: typeof Real.markBodyShadowsDirty = () => undefined;
 export const bodyShadowGen: typeof Real.bodyShadowGen = () => 0;
+export const asOneSwarmData: typeof Real.asOneSwarmData = () => null;
 export const shadowOnlyMaterial = (() => null) as unknown as typeof Real.shadowOnlyMaterial;
 export type { AsOne } from '../../../../entities/models/bodyAsOne';
