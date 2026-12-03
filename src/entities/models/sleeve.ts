@@ -4,6 +4,7 @@
 // main thread (a few hundred particles per sleeve, about a tenth of a millisecond a frame), collided with
 // the forearm so it never sinks into the arm it hangs from (verlet, distance constraints, capsule colliders).
 import { Attribute, DynamicDrawUsage, Geometry, Mat4, Material, Mesh, Node, Vec3 } from '../../engine/api/index.ts';
+import { isDrapeAfar } from './armor';
 
 /** `?cloth=0` holds every sleeve at its animated shape (the old rigid bell), for A/B comparison */
 const CLOTH = typeof location === 'undefined' || !/[?&]cloth=0/.test(location.search);
@@ -61,6 +62,8 @@ export class BellCloth {
   private readonly local = new Float32Array(N * 3);
   private readonly flip: number;
   private acc = 0;
+  private afarCadence = 0;
+  private afarDt = 0;
   private needsReset = true;
   private readonly last = new Vec3();
 
@@ -114,10 +117,27 @@ export class BellCloth {
     return _n.crossVectors(_b, _a).normalize().multiplyScalar(sign);
   }
 
-  reset(): void { this.needsReset = true; }
+  reset(): void { this.needsReset = true; this.afarCadence = 0; this.afarDt = 0; }
 
   /** Step the cloth (after the skeleton is posed, its world matrices current) and write it into the meshes. */
   update(dt: number): void {
+    if (dt > 0 && !this.needsReset) {
+      if (isDrapeAfar()) {
+        this.afarCadence += dt;
+        this.afarDt += dt;
+        if (this.afarCadence < 1 / 30) return;
+        this.afarCadence = Math.min(this.afarCadence - 1 / 30, 1 / 30);
+        dt = this.afarDt;
+        this.afarDt = 0;
+      } else if (this.afarDt > 0 || this.afarCadence > 0) {
+        dt += this.afarDt;
+        this.afarDt = 0;
+        this.afarCadence = 0;
+      }
+    } else {
+      this.afarDt = 0;
+      this.afarCadence = 0;
+    }
     const { joint, hand } = this.o;
     joint.updateWorldMatrix(true, false);
     hand.updateWorldMatrix(true, false);

@@ -29,6 +29,7 @@ export function setDrapeRounds(rounds: number): void { drapeRounds = rounds; }
  *  a party's partners' copies among them, each draped in full on every player's game (#975) */
 let drapeAfar = false;
 export function setDrapeAfar(far: boolean): void { drapeAfar = far; }
+export function isDrapeAfar(): boolean { return drapeAfar; }
 
 /** A skirt at rest (#590): while the body under it has hardly moved since its cloth was last laid, it's laid again
  *  only every `every` s, not every frame. A standing hero's cloth moves by his idle sway alone, under a millimetre a
@@ -493,12 +494,13 @@ export class Skirt {
     const o = this.o, depth = o.depth ?? 0.85, push = o.push ?? 0.8, flare = o.flare ?? 1;
     const p = this.geo.attributes.position as Attribute, R = this.rest;
     if (this.rests(fL, fR, move, dt, legs, hands)) {
-      this.glideOn(dt);
+      if (!drapeAfar) this.glideOn(dt);
       return;
     }
     const n = this.geo.attributes.normal as Attribute;
-    // (where it's shown now, glided from if this lay is the rest's: copied before it's laid afresh)
-    const glides = this.timed && settle === 0;
+    // (where it's shown now, glided from if this lay is the rest's: copied before it's laid afresh; skipped afar where
+    // sub-millimetre glides are invisible and double GPU vertex buffer uploads)
+    const glides = this.timed && settle === 0 && !drapeAfar;
     // (its buffers made once and kept: four arrays made a lay were 30 a second to collect)
     const glide = glides ? this.glide ??= {
       from: new Float32Array(p.array.length), to: new Float32Array(p.array.length),
@@ -570,6 +572,11 @@ export class Skirt {
   private rests(fL: number, fR: number, move: number, dt: number, legs?: SkirtBody[], hands?: SkirtBody[]): boolean {
     const laid = this.laid, count = ((legs?.length ?? 0) + (hands?.length ?? 0)) * 6;
     laid.waited += dt;
+    // From afar (>11 m, top-down view), step dynamic skirt cloth at 30 Hz (halving CPU drape + GPU vertex uploads).
+    if (drapeAfar && dt > 0 && laid.ends.length === count && laid.waited < CLOTH_REST.every) {
+      this.timed = false;
+      return true;
+    }
     let still = CLOTH_REST.on && dt > 0 && move < CLOTH_REST.walk && laid.ends.length === count
       && Math.abs(fL - laid.fL) < CLOTH_REST.swing && Math.abs(fR - laid.fR) < CLOTH_REST.swing;
     if (laid.ends.length !== count) laid.ends = new Float32Array(count);

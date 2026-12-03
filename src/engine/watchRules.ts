@@ -19,6 +19,12 @@ function kitMoves(material: AnyMaterial): boolean {
   return !!fur?.lag?.value?.isVector3;
 }
 
+const isPlaceholder = (map: Texture | null | undefined): boolean => {
+  if (!map) return false;
+  const image = map.image as { width?: number } | null | undefined;
+  return !image || (image.width ?? 2) <= 1;
+};
+
 /**
  * Whether a map of `material`'s is still a placeholder: a canvas handed out blank (a pixel wide) and painted as its
  * worker's map comes, which moves no version (`pbrCanvases` in core/textures.ts). Its material is asked every frame
@@ -26,48 +32,41 @@ function kitMoves(material: AnyMaterial): boolean {
  * ground stayed white on a loaded PC (`lab rustcheck`'s map painted late).
  */
 function awaitsPaint(material: AnyMaterial): boolean {
-  for (const map of texturesOf(material)) {
-    const image = map.image as { width?: number } | null | undefined;
-    if (!image || (image.width ?? 2) <= 1) return true;
-  }
-  return false;
+  return isPlaceholder(material.map) || isPlaceholder(material.alphaMap) || isPlaceholder(material.normalMap)
+    || isPlaceholder(material.bumpMap) || isPlaceholder(material.roughnessMap) || isPlaceholder(material.metalnessMap)
+    || isPlaceholder(material.emissiveMap);
 }
 
-/** Whether `material` is looked at every frame: a look of its own whose numbers follow the game's, a see-through
- *  kind's, or one whose map is still to be painted. */
+/** Whether `material` is permanently looked at every frame: a look of its own whose numbers follow the game's, or a
+ *  see-through kind's. (`awaitsPaint` is handled via `transientPolled` so painted materials never re-check 7 maps.) */
 function polledEachFrame(material: AnyMaterial): boolean {
-  // (its maps asked last: asked first, every polled material's seven maps were read each frame, the most of the
-  // fields' reads in a wave)
   const looks = (material as { kitLooks?: KitLooks }).kitLooks;
   if (looks && kitMoves(material)) return true;
   if (!looks) {
     const look = lookOf(material);
     if (look && !look.static) return true;
   }
-  return !!material.seeThrough || awaitsPaint(material);
+  return !!material.seeThrough;
 }
 
-/** The maps `material` draws with (`describe` in materials.ts reads these). */
-function texturesOf(material: AnyMaterial): Texture[] {
-  const maps: Texture[] = [];
-  if (material.map) maps.push(material.map);
-  if (material.alphaMap) maps.push(material.alphaMap);
-  if (material.normalMap) maps.push(material.normalMap);
-  if (material.bumpMap) maps.push(material.bumpMap);
-  if (material.roughnessMap) maps.push(material.roughnessMap);
-  if (material.metalnessMap) maps.push(material.metalnessMap);
-  if (material.emissiveMap) maps.push(material.emissiveMap);
-  return maps;
-}
+const EMPTY_PARTS: object[] = [];
 
 /** Parts whose changes should re-check `material`: its textures plus `itemGlowUniforms` when it wears a rarity aura. */
 function partsOfMaterial(material: AnyMaterial): object[] {
-  const parts: object[] = texturesOf(material);
   const looks = (material as { kitLooks?: KitLooks }).kitLooks;
-  if (looks) {
-    const aura = looks.aura.value;
-    if (aura.r + aura.g + aura.b > 0) parts.push(itemGlowUniforms);
-  }
+  const hasAura = !!looks && (looks.aura.value.r + looks.aura.value.g + looks.aura.value.b > 0);
+  const m0 = material.map, m1 = material.alphaMap, m2 = material.normalMap, m3 = material.bumpMap,
+    m4 = material.roughnessMap, m5 = material.metalnessMap, m6 = material.emissiveMap;
+  if (!m0 && !m1 && !m2 && !m3 && !m4 && !m5 && !m6 && !hasAura) return EMPTY_PARTS;
+  const parts: object[] = [];
+  if (m0) parts.push(m0);
+  if (m1) parts.push(m1);
+  if (m2) parts.push(m2);
+  if (m3) parts.push(m3);
+  if (m4) parts.push(m4);
+  if (m5) parts.push(m5);
+  if (m6) parts.push(m6);
+  if (hasAura) parts.push(itemGlowUniforms);
   return parts;
 }
 
@@ -80,7 +79,7 @@ function attributesOf(geometry: Geometry): Attribute[] {
 
 /** A watch of the materials in use. */
 export const watchMaterials = (): UseWatch<AnyMaterial, object> =>
-  new UseWatch({ polled: polledEachFrame, partsOf: partsOfMaterial });
+  new UseWatch({ polled: polledEachFrame, transientPolled: awaitsPaint, partsOf: partsOfMaterial });
 
 /** A watch of the geometries in use. */
 export const watchGeometries = (): UseWatch<Geometry, Attribute> =>

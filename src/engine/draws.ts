@@ -240,19 +240,28 @@ export class Draws {
       this.pending.add(mesh);
     }
     // (taken out first: a mesh whose node isn't the engine's yet queues itself again for the next frame)
-    const writing = [...this.pending];
-    this.pending.clear();
-    for (const mesh of writing) {
-      const entry = this.entries.get(mesh);
-      if (entry) this.write(entry);
+    if (this.pending.size) {
+      const writing = [...this.pending];
+      this.pending.clear();
+      for (let i = 0; i < writing.length; i++) {
+        const entry = this.entries.get(writing[i]);
+        if (entry) this.write(entry);
+      }
     }
     for (const entry of this.eachFrame) if (seen(entry.mesh)) this.recordInto(entry.mesh, true);
-    for (const material of takeGlows()) {
-      const use = this.materialUse.get(material as AnyMaterial);
-      if (!use) continue;
-      for (const mesh of use.meshes) {
-        const entry = this.entries.get(mesh);
-        if (entry) this.writeGlow(entry);
+    const glowMoved = takeGlows();
+    if (glowMoved.size) {
+      const glows = this.glowsView();
+      for (const material of glowMoved) {
+        const use = this.materialUse.get(material as AnyMaterial);
+        if (!use) continue;
+        const glow = (material as AnyMaterial).glowScale - 1;
+        for (const mesh of use.meshes) {
+          const entry = this.entries.get(mesh);
+          if (!entry || entry.materials.length !== 1 || entry.drawn.length === 0) continue;
+          const drawn = entry.drawn;
+          for (let i = 0; i < drawn.length; i++) glows[drawn[i]] = glow;
+        }
       }
     }
     this.own.write();
