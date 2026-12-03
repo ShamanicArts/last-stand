@@ -12,6 +12,7 @@ import { TIPS_PAGES } from './tips';
 import { holdPortraitsAFrame, hurryPortrait, hurryPortraits, portrait, portraitMade, startPortraits, type Who } from './portraits';
 import { pic } from './parts';
 import { reveal, scrollToTop } from '../kit/drawn';
+import { idOpen } from '../domCache';
 
 export type GuideSection = 'foes' | 'bosses' | 'heroes' | 'tips';
 const SECTIONS: { id: GuideSection; label: string }[] = [
@@ -163,7 +164,7 @@ export function openGuide(at?: { section: GuideSection; entry?: string }, closed
   if (import.meta.env.DEV) warnMissing();
 }
 
-export const guideOpen = (): boolean => !$('#guide').classList.contains('hidden');
+export const guideOpen = (): boolean => idOpen('guide');
 
 export function closeGuide(): void {
   if (!guideOpen()) return;

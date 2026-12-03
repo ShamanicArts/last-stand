@@ -8,6 +8,7 @@ import { Panel, onFrame } from './kit/panel';
 import { standIn } from './kit/press';
 import type { TextStyle } from './overlay/paint';
 import { along, ease, now, reducedMotion } from './kit/motion';
+import { cachedId } from './domCache';
 
 const FRAME = '#a07c46';
 const GLOW = 'rgba(240,190,90,';
@@ -60,13 +61,16 @@ function make(): Badge {
 
 /** Whether the page's HUD shows the badge: the run's, not the lobby's. */
 function hudShows(): boolean {
-  const hud = document.getElementById('hud');
+  const hud = cachedId('hud');
   return !!hud && !hud.classList.contains('hidden') && !hud.classList.contains('lobby');
 }
 
+let gemLabelEl: HTMLElement | null = null;
+let gemNumEl: HTMLElement | null = null;
+
 /** The badge brought up to its mirror on the page: its words, whether it shows, its fade and flare. */
 function follow(): void {
-  const mirror = document.getElementById('wavebadge');
+  const mirror = cachedId('wavebadge');
   if (!mirror) return;
   const shows = hudShows();
   if (!badge && !shows) return;
@@ -74,8 +78,10 @@ function follow(): void {
   const b = badge;
   b.root.show(shows);
   if (!shows) return;
-  b.label.say(mirror.querySelector('.gem-label')?.textContent ?? '', LABEL);
-  b.num.say(mirror.querySelector('.gem-num')?.textContent ?? '', NUM);
+  if (!gemLabelEl || !gemLabelEl.isConnected) gemLabelEl = mirror.querySelector('.gem-label');
+  if (!gemNumEl || !gemNumEl.isConnected) gemNumEl = mirror.querySelector('.gem-num');
+  b.label.say(gemLabelEl?.textContent ?? '', LABEL);
+  b.num.say(gemNumEl?.textContent ?? '', NUM);
   const isMorphed = mirror.classList.contains('morphed');
   const isBack = mirror.classList.contains('back');
   const still = reducedMotion();

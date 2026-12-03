@@ -22,6 +22,7 @@ import { linked, refreshAccount } from '../loot/cloud';
 import { CLOUD, cloudIdentityHTML, askConflicts, closeAccountMenu, closeDialog, cloudDialogOpen, initCloudSaves, renderCloudBar } from './cloudSaves';
 import { shownBox } from './kit/press';
 import { uiScales } from './scale';
+import { idOpen } from './domCache';
 import type { ClassDef, DerivedStats, Profile } from '../types';
 
 const $ = <T extends Element = HTMLElement>(s: string, root: ParentNode = document): T => root.querySelector<T>(s)!;
@@ -57,7 +58,7 @@ export function initSaves(h: SavesHooks): void {
 
 const typedDelete = (): boolean => $<HTMLInputElement>('#sd-input').value.trim() === 'DELETE';
 
-export const savesOpen = (): boolean => !$('#saves').classList.contains('hidden');
+export const savesOpen = (): boolean => idOpen('saves');
 
 /** Show or hide the screen. While it's up, the hero behind stands still: the keys are the screen's. */
 export function openSaves(open: boolean): void {

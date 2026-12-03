@@ -23,6 +23,7 @@ import { renderMenu } from '../../menus';
 import type { Item } from '../../../types';
 import { FolkFace } from '../../folkFace';
 import { scrollToTop } from '../../kit/drawn';
+import { idOpen } from '../../domCache';
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, root: ParentNode = document): T => root.querySelector<T>(s)!;
 
@@ -66,7 +67,7 @@ function initMerchant(onClose: () => void): void {
 }
 
 /** Whether the trade screen is up. */
-export const merchantOpen = (): boolean => !$('#merchant').classList.contains('hidden');
+export const merchantOpen = (): boolean => idOpen('merchant');
 dialog({ open: () => merchantOpen(), close: () => showMerchant(false) });
 // (his counter used in his shop: game/villageUses.ts)
 villageUse('merchant', {

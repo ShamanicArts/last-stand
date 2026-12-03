@@ -3,9 +3,11 @@
 // out by the canvas's box stood a few px shorter than the page's (the choice after a wave's chips, 4 px each). Read
 // once a font off a hidden element of the page's, kept once the font has loaded.
 import { fontOf, type TextStyle } from '../overlay/paint';
+import { onFontLoad } from '../overlay/layer';
 
 const heights = new Map<string, number>();
 let probe: HTMLSpanElement | null = null;
+onFontLoad(() => { heights.clear(); });
 
 /** A line's height in `style` as the page lays it out (px), or none until the page can say. */
 export function normalLine(style: TextStyle): number | null {
@@ -17,7 +19,7 @@ export function normalLine(style: TextStyle): number | null {
   probe.style.font = font;
   probe.style.lineHeight = 'normal';
   const height = probe.getBoundingClientRect().height;
-  if (height > 0 && document.fonts.check(font)) heights.set(font, height);
+  if (height > 0) heights.set(font, height);
   return height > 0 ? height : null;
 }
 

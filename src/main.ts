@@ -80,6 +80,7 @@ import { initUIScale } from './ui/scale';
 import { releaseClickedFocus } from './ui/focus';
 import { initLoadoutEditor, markHotbar, placeBook } from './ui/loadoutEditor';
 import { initTouch, updateTouch } from './ui/touch';
+import { idOpen } from './ui/domCache';
 import { initAutoFullScreen, keyboardLockState } from './ui/autoFullScreen';
 import { initPwa, reloadForMissingChunk } from './ui/pwa';
 import { everyTickEvenHidden } from './core/backgroundTick';
@@ -1132,7 +1133,7 @@ function syncView(): void {
   // (the run's summary is a screen of its own over either: its items' names are pointed at and scrolled, and with the
   // lock held after a run ended in a close view the pointer stayed hidden over it, from play: "After run, the mouse is
   // still locked")
-  const summaryUp = !$('#summary').classList.contains('hidden');
+  const summaryUp = idOpen('summary');
   const look = view !== 'top' && !G.menuOpen && !summaryUp && (inRun || inLobby) && !dev?.wantsCursor();
   // (a finger looks by dragging over the world: no pointer to lock, ui/touch.ts)
   wantPointerLock(look && !input.touchMode);
@@ -1222,7 +1223,7 @@ function nextView() {
 /** Where the camera looks: the local player, or once out of a co-op run, the partner watched or the free camera
  *  (`game/spectate.ts`; its keys while nothing is over the game). */
 function cameraFocus(dt: number): { player: Player | null; pos: Vec3; height: number } {
-  const keys = !G.menuOpen && $('#summary').classList.contains('hidden');
+  const keys = !G.menuOpen && !idOpen('summary');
   const watch = updateSpectate(dt, keys);
   return watch ?? { player: G.player, pos: G.player.pos, height: G.player.model.height };
 }
@@ -1243,7 +1244,7 @@ function checkRunOver() {
   // the host (or solo) ends the run once nobody is left in it
   if (!fightGuest() && r.phase !== 'over' && !G.players.some((p) => p.inRun)) endRun();
   if (r.phase !== 'over' || runOver || !r.summarized) return;
-  const shown = !$('#summary').classList.contains('hidden');
+  const shown = idOpen('summary');
   if (!isCoop() && shown) return;
   runOver = true;
   if (r.watched) hideSummary();

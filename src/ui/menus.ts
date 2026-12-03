@@ -43,6 +43,7 @@ import { QUALITY, type QualitySetting } from '../data/quality';
 import { BIOMES } from '../data/biomes';
 import { bestStart, type Bests } from '../game/biome';
 import { whenWarm } from '../game/warm';
+import { cachedId, idOpen } from './domCache';
 import { heldHour, holdHour, hourNow } from '../game/clock';
 import { READYING } from './readying';
 import { isCoop, isGuest, isHost, runsOthersFight } from '../net/role';
@@ -477,16 +478,16 @@ export function layOutHelpAhead(on: boolean): void {
 }
 
 /** Whether how to play is up. */
-export const helpOpen = (): boolean => !$('#help').classList.contains('hidden');
+export const helpOpen = (): boolean => idOpen('help');
 dialog({ open: () => helpOpen(), close: () => hideHelp() });
 
 /** How to play put away. */
-export function hideHelp(): void { $('#help').classList.add('hidden'); }
+export function hideHelp(): void { cachedId('help')?.classList.add('hidden'); }
 
 /** What the lobby's panels show now (`Panels`). */
 export function panelsOpen(): Panels {
-  const menu = $('#menu');
-  if (menu.classList.contains('hidden') || menu.classList.contains('stowed')) return null;
+  const menu = cachedId('menu');
+  if (!menu || menu.classList.contains('hidden') || menu.classList.contains('stowed')) return null;
   return menu.dataset.open === 'chest' ? 'chest' : 'inventory';
 }
 
@@ -520,19 +521,20 @@ export const barLayout = (): boolean => !onePanel.matches && !isTouch();
 
 /** Whether the bag is open where the run's bottom bar is its skill bar (`barLayout`). */
 export function barInBag(): boolean {
-  const menu = $('#menu');
-  if (menu.classList.contains('hidden') || menu.classList.contains('stowed')) return false;
+  const menu = cachedId('menu');
+  if (!menu || menu.classList.contains('hidden') || menu.classList.contains('stowed')) return false;
   return barLayout();
 }
 
 /** Whether the lobby's panels are stowed: the hero walks the village. */
-export const menuStowed = (): boolean => $('#menu').classList.contains('stowed');
+export const menuStowed = (): boolean => !!cachedId('menu')?.classList.contains('stowed');
 
 /** Whether the lobby is practice, as a run is: its panels all out of the way (in the yard, its dummies to practise on:
  *  game/village.ts). */
 export function lobbyPractice(): boolean {
-  if ($('#menu').classList.contains('hidden')) return false;
-  return menuStowed();
+  const menu = cachedId('menu');
+  if (!menu || menu.classList.contains('hidden')) return false;
+  return menu.classList.contains('stowed');
 }
 
 /** The panels put away (`stowed`), or shown (the inventory); with no argument, the one or the other. */
@@ -544,8 +546,9 @@ export function toggleMenuStowed(stowed?: boolean): void {
 const onePanel = matchMedia('(max-height: 520px), (orientation: portrait) and (max-width: 1000px)');
 
 export function lobbyViewShift(): { x: number; y: number } {
-  const menu = $('#menu');
-  if (!onePanel.matches || menu.classList.contains('hidden') || menu.classList.contains('stowed')) return { x: 0, y: 0 };
+  if (!onePanel.matches) return { x: 0, y: 0 };
+  const menu = cachedId('menu');
+  if (!menu || menu.classList.contains('hidden') || menu.classList.contains('stowed')) return { x: 0, y: 0 };
   const panel = [...menu.querySelectorAll<HTMLElement>('.menu-center, .menu-right')].find((p) => p.offsetParent);
   if (!panel) return { x: 0, y: 0 };
   // (as drawn: the kit draws the panels in the page's place, `lobbyPanels.ts`)
@@ -640,15 +643,19 @@ function clearance(): { x: number; y: number } {
 /** The overlays down the left (performance, network, the battle log) kept clear of the lobby's panels and the run's
  *  party frames, once a frame while any is shown: they lay over a panel, and over a partner's frame. */
 export function clearOverlays(): void {
-  const diag = $('#diag'), chat = document.querySelector<HTMLElement>('#chat');
+  const diag = cachedId('diag')!, chat = cachedId('chat');
   const chatShown = !!chat && !chat.classList.contains('hidden');
-  if (!chatShown && ![...diag.children].some((overlay) => !overlay.classList.contains('hidden'))) return;
+  let diagShown = false;
+  for (let i = 0; i < diag.children.length; i++) {
+    if (!diag.children[i].classList.contains('hidden')) { diagShown = true; break; }
+  }
+  if (!chatShown && !diagShown) return;
   const lobby = clearance();
   // (the co-op chat in the bottom left corner, right of a short screen's panel: ui/chat.ts)
   const chatX = `${Math.round(lobby.x)}px`;
   if (chat && chat.style.getPropertyValue('--clear-x') !== chatX) chat.style.setProperty('--clear-x', chatX);
   // (on touch, where the player put them with a finger, with the lobby's panels out of the way: `overlayPlace.ts`)
-  const menu = $('#menu');
+  const menu = cachedId('menu')!;
   const free = menu.classList.contains('hidden') || menu.classList.contains('stowed');
   const { x, y } = (free && isTouch() && overlaysPlaced()) || lobby;
   const clear = `${Math.round(x)},${Math.round(y)}`;
