@@ -229,7 +229,7 @@ export function foesTold(list: SpawnEvent[]): void {
     if (copy?.spawning) {
       copy.spawning = 0;
       copy.invulnerable = false;
-      copy.obj.position.y = 0;
+      copy.setWorldY(0);
     }
   }
 }

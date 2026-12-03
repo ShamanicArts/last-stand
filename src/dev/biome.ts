@@ -46,7 +46,7 @@ export function changeDevBiome(to: BiomeId): void {
     foe.facing = foe.targetFacing = old.facing;
     foe.spawning = old.spawning;
     foe.invulnerable = old.spawning > 0;
-    foe.obj.position.copy(old.world);
+    foe.setWorldPos(old.world.x, old.world.y, old.world.z);
     foe.animate(0, G.time, 0);
   }
   if (G.mode === 'menu') renderMenu();

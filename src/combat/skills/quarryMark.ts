@@ -181,7 +181,7 @@ function showQuarry(player: Player, def: Def, target: Vec3 | null, dt: number): 
     return;
   }
   const red = ready.show(player, def, { x: e.pos.x, y: e.obj.position.y + e.height * COUNT_AT, z: e.pos.z }, dt);
-  outline(e.obj, OUTLINED, 1 - (1 - DIM) * red);
+  if (e.ensureRig()) outline(e.obj, OUTLINED, 1 - (1 - DIM) * red);
 }
 
 const skill: InstantSkill = {

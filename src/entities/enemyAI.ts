@@ -389,7 +389,7 @@ function fireBolt(e: Enemy, angleOffset = 0, lead = true): void {
   if (!e.def.projectile) return;
   const p = e.target!;
   const origin = new Vec3();
-  if (e.model.tip) {
+  if (e.hasRig && e.model.tip) {
     syncCrowdUnder(e.model.root);
     e.model.tip.getWorldPosition(origin);
   } else origin.set(e.pos.x, e.height * 0.6, e.pos.z);
