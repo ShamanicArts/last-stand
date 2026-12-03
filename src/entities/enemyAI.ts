@@ -19,13 +19,15 @@ import { addShake } from '../core/renderer';
 import { sfx } from '../core/audio';
 import { rand } from '../util';
 import { navTarget, lineClear, propAcross, steerClear, MARGIN } from '../world/navigation';
-import { hasFoeInLine, nearestBlockingFoe, type BlockingFoeHit } from '../world/foeGrid';
+import { hasFoeInLine, nearestBlockingFoe, queryFoeBox, type BlockingFoeHit } from '../world/foeGrid';
 import { lures, lureAt, type Lure } from '../combat/lures';
 import { hurtProp, hurtPropsNear, PROP_DAMAGE, setPropLife, TRAMPLES_FROM } from '../world/destructible';
 import { wardAt } from '../world/wards';
 // Circular (spawner -> enemy -> enemyAI -> spawner) but only used at runtime, which is safe.
 import { spawnEnemy } from './spawner';
-import { lavaChunk, lavaFlight, releaseFrom, vineAt } from './throws';
+import {
+  MAX_SWARM_LAVA, MAX_SWARM_VINES, activeLavaCount, activeVineCount, lavaChunk, lavaFlight, releaseFrom, vineAt,
+} from './throws';
 import { phaseBegun } from './bossKit';
 import { AI_TABLE, FX_TABLE, type FoeFx } from './foeKit';
 import './allFoes';
@@ -37,6 +39,57 @@ import { BOSS_AI, ENEMIES, type EnemyId } from '../data/enemies';
 const _dir = new Vec3();
 const _way = { x: 0, z: 0 };
 const _blockHit: BlockingFoeHit = { foe: null, hitR: 0 };
+const _slamHits: Enemy[] = [];
+/** O(1) enemy lookup by id, rebuilt lazily once per game tick to avoid O(N) `G.enemies.find` per swing/bolt/slam. */
+const _byId = new Map<number, Enemy>();
+let _byIdAt = -1;
+export function enemyById(id: number): Enemy | undefined {
+  if (_byIdAt !== G.time || _byId.size !== G.enemies.length) {
+    _byId.clear();
+    for (let i = 0; i < G.enemies.length; i++) {
+      const e = G.enemies[i];
+      _byId.set(e.id, e);
+    }
+    _byIdAt = G.time;
+  }
+  return _byId.get(id);
+}
+/** Per-frame attack-token budgets in dense swarms so hundreds of stacked foes don't spawn 1,000+ vines/slams/bolts at once. */
+let _swarmSwingsAt = -1, _swarmSwings = 0;
+let _swarmSlamsAt = -1, _swarmSlams = 0;
+let _swarmThrowsAt = -1, _swarmThrows = 0;
+let _swarmBoltsAt = -1, _swarmBolts = 0;
+let _swarmSlamFxAt = -1, _swarmSlamFx = 0;
+function takeSwarmMeleeToken(): boolean {
+  if (G.enemies.length < 100) return true;
+  if (_swarmSwingsAt !== G.time) { _swarmSwingsAt = G.time; _swarmSwings = 0; }
+  if (_swarmSwings >= 14) return false;
+  _swarmSwings++;
+  return true;
+}
+function takeSwarmSlamToken(): boolean {
+  if (G.enemies.length < 60) return true;
+  if (_swarmSlamsAt !== G.time) { _swarmSlamsAt = G.time; _swarmSlams = 0; }
+  if (_swarmSlams >= 2) return false;
+  _swarmSlams++;
+  return true;
+}
+function takeSwarmThrowToken(what: 'lava' | 'vine'): boolean {
+  if (G.enemies.length < 60) return true;
+  if (what === 'vine' ? activeVineCount() >= MAX_SWARM_VINES : activeLavaCount() >= MAX_SWARM_LAVA) return false;
+  if (_swarmThrowsAt !== G.time) { _swarmThrowsAt = G.time; _swarmThrows = 0; }
+  if (_swarmThrows >= 2) return false;
+  _swarmThrows++;
+  return true;
+}
+function takeSwarmBoltToken(): boolean {
+  if (G.enemies.length < 60) return true;
+  if (G.projectiles.length >= 48) return false;
+  if (_swarmBoltsAt !== G.time) { _swarmBoltsAt = G.time; _swarmBolts = 0; }
+  if (_swarmBolts >= 4) return false;
+  _swarmBolts++;
+  return true;
+}
 
 /** Move along (dx, dz), bent round any obstacle ahead within `reach` (by default ~1s of walking). */
 export function seek(e: Enemy, dx: number, dz: number, dist: number, speedMul = 1, reach = e.speed * speedMul): void {
@@ -50,9 +103,13 @@ export function seek(e: Enemy, dx: number, dz: number, dist: number, speedMul = 
  *  up (`FOE_SPACE`), on the side it already passes on, as `steerClear` goes round a prop: a pack's back ones come
  *  round its front ones, and a quick one round a brute, closing on the hero from the sides. */
 function roundFoes(e: Enemy, way: { x: number; z: number }, reach: number, speed: number): void {
+  // In dense swarms (>=120 foes), skip quadratic tangent steering around packed neighbors; separation handles spreading.
+  const n = G.enemies.length;
+  if (n >= 150) return;
+  const maxPasses = n >= 80 ? 1 : 2;
   let ux = way.x, uz = way.z;
   let last: Enemy | null = null;
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < maxPasses; pass++) {
     if (!nearestBlockingFoe(e, ux, uz, way.x, way.z, reach, speed, last, _blockHit)) break;
     const hit = _blockHit.foe!, hitR = _blockHit.hitR;
     last = hit;
@@ -153,7 +210,7 @@ const CORE_FX = {
   /** enemy `id`'s blow at the player in `slot`, judged by that player's game where it shows the enemy (dazed there,
    *  by its own hero's blink on its way to the host, it strikes no one) */
   melee(id: number, slot: number, damage: number) {
-    const e = G.enemies.find((x) => x.id === id), p = G.player;
+    const e = enemyById(id), p = G.player;
     if (!e || p.slot !== slot || !p.active || e.dazed > 0) return;
     const dist = Math.hypot(p.pos.x - e.pos.x, p.pos.z - e.pos.z);
     if (dist >= e.def.range + p.radius + 0.3 || !e.inFront(p.pos.x, p.pos.z, 1.3)) return;
@@ -166,32 +223,40 @@ const CORE_FX = {
     if (damage > 0) hurtPropsNear(x, z, radius, PROP_DAMAGE.swing);
     const pos = new Vec3(x, 0, z);
     const p = G.player;
+    const slammer = id >= 0 ? enemyById(id) ?? null : null;
     if (damage > 0 && p.active && Math.hypot(p.pos.x - x, p.pos.z - z) < radius + p.radius) {
-      hurtPlayer(p, damage, DAMAGE_TYPES[type], pos, { foe: G.enemies.find((e) => e.id === id) ?? null, attack: 'slam' });
+      hurtPlayer(p, damage, DAMAGE_TYPES[type], pos, { foe: slammer, attack: 'slam' });
     }
     // (and every other foe in its ring, a boss's own guard too: `FRIENDLY_FIRE`; its own kind too unless it spares
     // them, `sparesItsKind`: a brute's slam leaves brutes standing)
     if (damage > 0) {
-      const slammer = G.enemies.find((e) => e.id === id);
       const spared = slammer?.def.sparesItsKind ? slammer.type : null;
-      for (const o of G.enemies) {
+      const hitCount = queryFoeBox(x - radius, z - radius, x + radius, z + radius, _slamHits);
+      for (let i = 0; i < hitCount; i++) {
+        const o = _slamHits[i];
         if (o.id === id || o.type === spared || Math.hypot(o.pos.x - x, o.pos.z - z) >= radius + o.radius) continue;
         strayHit(o, damage, DAMAGE_TYPES[type], pos);
       }
+      _slamHits.length = 0;
     }
-    shockwave(pos, { color, intensity: 2.5, from: 0.5, to: radius * 1.15, life: 0.5 });
-    shockwave(pos, { color: 0xffffff, intensity: 1, from: 0.2, to: radius * 0.8, life: 0.3 });
-    groundFlash(pos, { color, intensity: 2, radius: radius * 1.1, life: 0.4 });
-    debris(pos, { count: 22, speed: radius * 2 });
-    smokePuff(pos, { count: 10, color: 0x1a1612, size: 1.4, sizeEnd: 3.5, speed: radius });
-    decal(pos, { type: 'scorch', size: radius * 1.1, life: 8 });
-    flash({ color, intensity: 40, distance: radius * 4, life: 0.35, pos: { x, y: 1.5, z } });
-    addShake(boss ? 0.8 : 0.45);
-    sfx.slam();
+    const heavySwarm = !boss && G.enemies.length >= 100;
+    if (_swarmSlamFxAt !== G.time) { _swarmSlamFxAt = G.time; _swarmSlamFx = 0; }
+    _swarmSlamFx++;
+    if (!heavySwarm || _swarmSlamFx <= 3) {
+      shockwave(pos, { color, intensity: 2.5, from: 0.5, to: radius * 1.15, life: 0.5 });
+      if (!heavySwarm) shockwave(pos, { color: 0xffffff, intensity: 1, from: 0.2, to: radius * 0.8, life: 0.3 });
+      groundFlash(pos, { color, intensity: 2, radius: radius * 1.1, life: 0.4 });
+      debris(pos, { count: heavySwarm ? 10 : 22, speed: radius * 2 });
+      smokePuff(pos, { count: heavySwarm ? 4 : 10, color: 0x1a1612, size: 1.4, sizeEnd: 3.5, speed: radius });
+      if (!heavySwarm || _swarmSlamFx <= 1) decal(pos, { type: 'scorch', size: radius * 1.1, life: heavySwarm ? 3 : 8 });
+      flash({ color, intensity: 40, distance: radius * 4, life: 0.35, pos: { x, y: 1.5, z } });
+      addShake(boss ? 0.8 : 0.45);
+      sfx.slam();
+    }
   },
   /** a bolt from enemy `id` (its damage rides along for the game that deals it) */
   bolt(id: number, ox: number, oz: number, angle: number, damage: number, oy = BOLT_Y) {
-    const e = G.enemies.find((x) => x.id === id);
+    const e = enemyById(id);
     const pj = e?.def.projectile;
     if (!e || !pj) return;
     _dir.set(Math.sin(angle), 0, Math.cos(angle));
@@ -235,7 +300,7 @@ const CORE_FX = {
   /** the red ring where a slam will land; it goes if the enemy dies or is dazed before it lands */
   tele(id: number, x: number, z: number, radius: number, dur: number, color: number) {
     const tg = telegraph({ x, z }, radius, dur, color);
-    const e = G.enemies.find((foe) => foe.id === id);
+    const e = enemyById(id);
     e?.onDeath.push(() => tg.cancel());
     e?.onDazed.push(() => tg.cancel());
   },
@@ -367,17 +432,32 @@ const CORE_AI: Record<string, (e: Enemy, dt: number) => void> = {
     e.faceTo(p.x, p.z);
     if (e.action) { strikeMoving(e, dx, dz, dist); return; }
     const d = e.def;
-    // (a blow lands only where nothing stands between: over a prop it goes round first, a big foe through a breakable one)
-    const reaches = lineClear(e.pos.x, e.pos.z, p.x, p.z, 0.05, -Infinity, e.radius >= TRAMPLES_FROM);
-    if (dist < d.range + e.target!.radius && e.cd <= 0 && reaches) {
-      e.cd = d.cooldown;
-      e.startAction('attack', d.windup + d.recover, [[d.windup / (d.windup + d.recover), () => meleeStrike(e)]]);
-      return;
+    const inSwingRange = dist < d.range + e.target!.radius;
+    if (inSwingRange) {
+      if (e.cd <= 0) {
+        const reaches = lineClear(e.pos.x, e.pos.z, p.x, p.z, 0.05, -Infinity, e.radius >= TRAMPLES_FROM);
+        if (reaches) {
+          if (takeSwarmMeleeToken()) {
+            e.cd = d.cooldown;
+            e.startAction('attack', d.windup + d.recover, [[d.windup / (d.windup + d.recover), () => meleeStrike(e)]]);
+          } else {
+            e.cd = 0.15;
+          }
+          return;
+        }
+        chase(e);
+        return;
+      }
+    } else if (dist < d.range + e.target!.radius + 1) {
+      if (!lineClear(e.pos.x, e.pos.z, p.x, p.z, 0.05, -Infinity, e.radius >= TRAMPLES_FROM)) { chase(e); return; }
     }
-    if (!reaches && dist < d.range + e.target!.radius + 1) { chase(e); return; }
     // slight flanking so packs surround the player instead of forming a line (on open ground)
     const b = e.brain;
     b.flank ??= rand(-0.6, 0.6);
+    if (G.enemies.length >= 120) {
+      chase(e);
+      return;
+    }
     if (!lineClear(e.pos.x, e.pos.z, p.x, p.z, e.radius + MARGIN, -Infinity, e.radius >= TRAMPLES_FROM)) { chase(e); return; }
     const ang = Math.atan2(dx, dz) + (dist > 3 ? b.flank : 0);
     seek(e, Math.sin(ang), Math.cos(ang), 1);
@@ -406,9 +486,13 @@ const CORE_AI: Record<string, (e: Enemy, dt: number) => void> = {
     else if (dist < keepAway) seek(e, -dx, -dz, dist, 0.9);
     else seek(e, -dz * b.strafe, dx * b.strafe, dist, 0.5);
     if (dist < d.range && shot && !blocked && e.cd <= 0) {
-      e.cd = d.cooldown * rand(0.8, 1.2);
-      fx('cast');
-      e.startAction('attack', d.windup + d.recover, [[d.windup / (d.windup + d.recover), () => fireBolt(e)]]);
+      if (takeSwarmBoltToken()) {
+        e.cd = d.cooldown * rand(0.8, 1.2);
+        fx('cast');
+        e.startAction('attack', d.windup + d.recover, [[d.windup / (d.windup + d.recover), () => fireBolt(e)]]);
+      } else {
+        e.cd = rand(0.25, 0.7);
+      }
     }
   },
 
@@ -419,19 +503,25 @@ const CORE_AI: Record<string, (e: Enemy, dt: number) => void> = {
     if (e.action) return;
     e.faceTo(e.target!.pos.x, e.target!.pos.z);
     if (dist < d.range + e.target!.radius && e.cd <= 0) {
-      e.cd = d.cooldown;
-      // slam lands slightly in front of the brute
-      const tx = e.pos.x + (dx / dist) * Math.min(dist, d.range * 0.6), tz = e.pos.z + (dz / dist) * Math.min(dist, d.range * 0.6);
-      slamRing(e, tx, tz, slamRadius, d.windup, 0xff3020);
-      e.startAction('slam', d.windup + d.recover, [[d.windup / (d.windup + d.recover), () => slamAt(e, tx, tz, slamRadius)]]);
-      return;
+      if (takeSwarmSlamToken()) {
+        e.cd = d.cooldown;
+        // slam lands slightly in front of the brute
+        const tx = e.pos.x + (dx / dist) * Math.min(dist, d.range * 0.6), tz = e.pos.z + (dz / dist) * Math.min(dist, d.range * 0.6);
+        slamRing(e, tx, tz, slamRadius, d.windup, 0xff3020);
+        e.startAction('slam', d.windup + d.recover, [[d.windup / (d.windup + d.recover), () => slamAt(e, tx, tz, slamRadius)]]);
+        return;
+      }
+      e.cd = rand(0.4, 1.0);
     }
     // too far off to slam: throw at him, where nothing stands between (a vine creeps through props, a chunk flies over)
     const th = d.throws;
     if (th && e.cd <= 0 && dist > th.from && dist < th.reach) {
-      e.cd = th.cooldown * rand(0.85, 1.15);
-      e.startAction('throw', th.windup + th.recover, [[th.windup / (th.windup + th.recover), () => throwAt(e)]]);
-      return;
+      if (takeSwarmThrowToken(th.what)) {
+        e.cd = th.cooldown * rand(0.85, 1.15);
+        e.startAction('throw', th.windup + th.recover, [[th.windup / (th.windup + th.recover), () => throwAt(e)]]);
+        return;
+      }
+      e.cd = rand(0.6, 1.4);
     }
     chase(e);
   },

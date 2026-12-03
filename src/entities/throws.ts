@@ -26,8 +26,9 @@ import { flash } from '../fx/lights';
 import { addShake } from '../core/renderer';
 import { sfx } from '../core/audio';
 import { groundHeight } from '../world/ground';
+import { queryFoeBox } from '../world/foeGrid';
 import type { Enemy } from './enemy';
-import { strayHit } from './enemyAI';
+import { enemyById, strayHit } from './enemyAI';
 import type { Player } from './player';
 import type { ThrowDef } from '../types';
 
@@ -81,6 +82,14 @@ export interface LyingVine {
   cut(at: Vec3): void;
 }
 const lying = new Set<LyingVine>();
+let activeLava = 0;
+const activeCoils = new WeakSet<Player>();
+const _lavaHits: Enemy[] = [];
+/** Swarm caps so hundreds of Barkhide Hulks / Cinder Brutes cannot spawn 1,000+ simultaneous vines or lava chunks. */
+export const MAX_SWARM_VINES = 14;
+export const MAX_SWARM_LAVA = 14;
+export const activeVineCount = (): number => lying.size;
+export const activeLavaCount = (): number => activeLava;
 /** A vine laid on the floor for an arrow to cut, and taken up again (withered, cut, gone). */
 export const layVine = (v: LyingVine): void => { lying.add(v); };
 export const liftVine = (v: LyingVine): void => { lying.delete(v); };
@@ -127,7 +136,7 @@ export function cutVineAlong(from: Vec3, to: Vec3): boolean {
 }
 
 const throwOf = (id: number): { foe: Enemy | null; def: ThrowDef | undefined } => {
-  const foe = G.enemies.find((e) => e.id === id) ?? null;
+  const foe = enemyById(id) ?? null;
   return { foe, def: foe?.def.throws };
 };
 
@@ -152,6 +161,7 @@ export function lavaChunk(id: number, kind: EnemyId, ox: number, oy: number, oz:
   flight: number, damage: number): void {
   const def = ENEMIES[kind].throws;
   if (!def) return;
+  activeLava++;
   const [splash, share] = def.splash ?? [1.8, 0.75];
   const ty = groundHeight(tx, tz);
   const vel = new Vec3((tx - ox) / flight, (ty - oy + 0.5 * FALL * flight * flight) / flight, (tz - oz) / flight);
@@ -179,7 +189,7 @@ export function lavaChunk(id: number, kind: EnemyId, ox: number, oy: number, oz:
       lavaBurns(def, pos, damage, by, thrown);
       return false;
     },
-    dispose() { mesh.removeFromParent(); },
+    dispose() { activeLava = Math.max(0, activeLava - 1); mesh.removeFromParent(); },
   });
 }
 
@@ -202,10 +212,13 @@ function land(
     thrown.struck.push({ slot: p.slot, t: G.time });
   }
   const spared = ENEMIES[kind].sparesItsKind ? kind : null;
-  for (const foe of G.enemies) {
+  const hitCount = queryFoeBox(pos.x - splash, pos.z - splash, pos.x + splash, pos.z + splash, _lavaHits);
+  for (let i = 0; i < hitCount; i++) {
+    const foe = _lavaHits[i];
     if (foe.type === spared || Math.hypot(foe.pos.x - pos.x, foe.pos.z - pos.z) >= splash + foe.radius) continue;
     strayHit(foe, damage, 'fire', pos);
   }
+  _lavaHits.length = 0;
 }
 
 /** The pool a chunk leaves, burning whoever stands in it every `BURN_EVERY` s. */
@@ -246,9 +259,10 @@ function lavaBurns(def: ThrowDef, at: Vec3, damage: number, by: Attacker, thrown
 export function vineAt(kind: EnemyId, ox: number, oz: number, angle: number, length: number): void {
   const def = ENEMIES[kind].throws;
   if (!def) return;
+  const swarm = G.enemies.length >= 60;
   const [speed, reach, hold] = def.creep ?? [13, 0.6, 1.5];
   const dx = Math.sin(angle), dz = Math.cos(angle);
-  const vine = groundVine(ox, oz, dx, dz, length, VINE.bark, VINE.sap);
+  const vine = groundVine(ox, oz, dx, dz, length, VINE.bark, VINE.sap, swarm);
   G.scene.add(vine.mesh);
   const thrown = keep({ what: 'vine', at: G.time, to: { x: ox + dx * length, z: oz + dz * length }, mesh: vine.mesh, struck: [] });
   const caught = new Set<Player>();
@@ -304,6 +318,8 @@ export function vineAt(kind: EnemyId, ox: number, oz: number, angle: number, len
  *  legs, kept at his feet, and fallen off as he's let go (his own game's hold, which a dash ends; a partner's copy's
  *  by the time it holds), or the vine is `cut`. */
 export function coilRound(p: Player, hold: number, cut: () => boolean): void {
+  if (activeCoils.has(p)) return;
+  activeCoils.add(p);
   const c: Vine = coils(COILS.high, VINE.bark, VINE.sap);
   G.scene.add(c.mesh);
   const until = G.time + hold;
@@ -326,6 +342,6 @@ export function coilRound(p: Player, hold: number, cut: () => boolean): void {
       c.update(G.time);
       return c.wither < 1;
     },
-    dispose() { c.dispose(); },
+    dispose() { activeCoils.delete(p); c.dispose(); },
   });
 }

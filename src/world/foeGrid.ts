@@ -235,6 +235,69 @@ export function separateFoeGrid(
   const cellSize = Math.max(3.0, maxR * 3.0);
   const invCell = 1 / cellSize;
 
+  // Dense-swarm fast-path (>=120 foes): skip O(K^2) insertion sort, drop to 1-2 passes, and cap per-foe checks
+  // so 500-1000 foes packed into a tight mosh pit stay O(N) instead of going quadratic.
+  if (count >= 120) {
+    const swarmPasses = count >= 240 ? 1 : Math.min(passes, 2);
+    const maxNeighbors = count >= 300 ? 14 : 24;
+    for (let pass = 0; pass < swarmPasses; pass++) {
+      indexCurrentCoords(count, cellSize);
+      for (let a = 0; a < count; a++) {
+        let ax = gridX[a];
+        let az = gridZ[a];
+        const ar = gridR[a];
+        const aMass = gridMass[a];
+        const aFlags = gridFlags[a];
+        const aMoves = (aFlags & FLAG_MOVES) !== 0;
+        const aStands = (aFlags & FLAG_STANDS) !== 0;
+        const cx = cellX[a];
+        const cz = cellZ[a];
+
+        let resolved = 0;
+        outer: for (let dz = -1; dz <= 1; dz++) {
+          const ncz = cz + dz;
+          for (let dx = -1; dx <= 1; dx++) {
+            const ncx = cx + dx;
+            for (let b = cellHead[hashCell(ncx, ncz)]; b !== -1; b = cellNext[b]) {
+              if (b <= a || cellX[b] !== ncx || cellZ[b] !== ncz) continue;
+              const bFlags = gridFlags[b];
+              const bMoves = (bFlags & FLAG_MOVES) !== 0;
+              if (!aMoves && !bMoves) continue;
+              const min = ar + gridR[b];
+              const ddx = gridX[b] - ax;
+              const ddz = gridZ[b] - az;
+              const d2 = ddx * ddx + ddz * ddz;
+              if (d2 >= min * min) continue;
+              if (++resolved > maxNeighbors) break outer;
+              const d = Math.sqrt(d2) || 0.001;
+              const ov = min - d;
+              const nx = ddx / d;
+              const nz = ddz / d;
+              const bStands = (bFlags & FLAG_STANDS) !== 0;
+              const sa = aStands && !bStands ? 0 : bStands && !aStands ? 1 : gridMass[b] / (aMass + gridMass[b]);
+              if (aMoves) {
+                ax -= nx * ov * sa;
+                az -= nz * ov * sa;
+              }
+              if (bMoves) {
+                gridX[b] += nx * ov * (1 - sa);
+                gridZ[b] += nz * ov * (1 - sa);
+              }
+            }
+          }
+        }
+        gridX[a] = ax;
+        gridZ[a] = az;
+      }
+    }
+    for (let i = 0; i < count; i++) {
+      const e = gridFoe[i]!;
+      e.pos.x = gridX[i];
+      e.pos.z = gridZ[i];
+    }
+    return;
+  }
+
   for (let pass = 0; pass < passes; pass++) {
     indexCurrentCoords(count, cellSize);
     for (let i = 0; i < count; i++) {
@@ -462,7 +525,7 @@ export function queryFoeBox(
   if (gridCount === 0) return 0;
 
   const inv = gridInvCell;
-  const pad = gridDrift;
+  const pad = gridDrift + gridMaxRadius;
   const minCx = Math.floor((minX - pad) * inv);
   const maxCx = Math.floor((maxX + pad) * inv);
   const minCz = Math.floor((minZ - pad) * inv);

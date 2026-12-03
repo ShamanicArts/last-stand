@@ -175,8 +175,9 @@ const ZERO = new Vec3();
 /** A tube round `strand` from `from` to `to` m along it, `radius` thick there, into `parts`; its growth placed `lag` m
  *  further along than the strand. */
 function tube(parts: Parts, strand: Strand, from: number, to: number, radius: (u: number) => number, kind: number,
-  lag = 0): void {
-  const step = kind === KIND.curl ? TUBE.fine : TUBE.step;
+  lag = 0, coarse = false): void {
+  const step = kind === KIND.curl ? (coarse ? TUBE.fine * 2.4 : TUBE.fine) : (coarse ? TUBE.step * 2.25 : TUBE.step);
+  const sides = coarse ? 5 : TUBE.sides;
   const rings = Math.max(2, Math.ceil((to - from) / step) + 1), first = parts.count;
   for (let i = 0; i < rings; i++) {
     const u = from + (i / (rings - 1)) * (to - from);
@@ -187,16 +188,16 @@ function tube(parts: Parts, strand: Strand, from: number, to: number, radius: (u
     _b.crossVectors(_t, Math.abs(_t.y) > 0.9 ? SIDE : UP).normalize();
     _n.crossVectors(_b, _t);
     const r = radius(u);
-    for (let s = 0; s < TUBE.sides; s++) {
-      const angle = (s / TUBE.sides) * Math.PI * 2;
+    for (let s = 0; s < sides; s++) {
+      const angle = (s / sides) * Math.PI * 2;
       _o.copy(_n).multiplyScalar(Math.cos(angle)).addScaledVector(_b, Math.sin(angle));
       parts.vertex(_a, _f, _p.copy(_o).multiplyScalar(r), _o, u + lag, kind);
     }
   }
   for (let i = 0; i < rings - 1; i++) {
-    for (let s = 0; s < TUBE.sides; s++) {
-      const a = first + i * TUBE.sides + s, b = first + i * TUBE.sides + ((s + 1) % TUBE.sides);
-      parts.index.push(a, a + TUBE.sides, b, b, a + TUBE.sides, b + TUBE.sides);
+    for (let s = 0; s < sides; s++) {
+      const a = first + i * sides + s, b = first + i * sides + ((s + 1) % sides);
+      parts.index.push(a, a + sides, b, b, a + sides, b + sides);
     }
   }
 }
@@ -265,7 +266,7 @@ function vineOf(parts: Parts, length: number, look: ReturnType<typeof material>,
  *  way, wandering a little either side of its line: three strands braided round its middle, leaves and curling
  *  tendrils off it. In world space. */
 export function groundVine(x: number, z: number, dx: number, dz: number, length: number, bark: number,
-  sap: number): Vine {
+  sap: number, coarse = false): Vine {
   const side = new Vec3(-dz, 0, dx), ahead = new Vec3(dx, 0, dz);
   const wander = (u: number): number => Math.sin(u * 1.3) * 0.12 + Math.sin(u * 3.1 + 1) * 0.05;
   const middle = (u: number, out: Vec3): Vec3 => {
@@ -280,15 +281,17 @@ export function groundVine(x: number, z: number, dx: number, dz: number, length:
   const parts = new Parts();
   const strands = [0, 1, 2].map((i) => strand((i / 3) * Math.PI * 2));
   const girth = (i: number) => (u: number): number => BRAID.strand * (0.9 + 0.15 * Math.sin(u * 2.3 + i * 2));
-  strands.forEach((s, i) => tube(parts, s, 0, length, girth(i), KIND.strand));
-  for (let u = LEAF.every, i = 0; u < length - TIP; u += LEAF.every, i++) {
+  strands.forEach((s, i) => tube(parts, s, 0, length, girth(i), KIND.strand, 0, coarse));
+  const leafEvery = coarse ? LEAF.every * 2 : LEAF.every;
+  for (let u = leafEvery, i = 0; u < length - TIP; u += leafEvery, i++) {
     const out = _p.copy(side).multiplyScalar(i % 2 ? 1 : -1).addScaledVector(ahead, 0.5).addScaledVector(UP, 0.35);
     out.normalize();
     leaf(parts, strands[i % 3], u, out.clone());
   }
-  for (let u = CURL.every * 0.6, i = 0; u < length - TIP; u += CURL.every, i++) {
+  const curlEvery = coarse ? CURL.every * 2 : CURL.every;
+  for (let u = curlEvery * 0.6, i = 0; u < length - TIP; u += curlEvery, i++) {
     tube(parts, curlOff(middle, side, ahead, u, i % 2 ? 1 : -1), 0, CURL.length,
-      (s) => CURL.radius * (1 - 0.6 * s / CURL.length), KIND.curl, u + CURL.lag);
+      (s) => CURL.radius * (1 - 0.6 * s / CURL.length), KIND.curl, u + CURL.lag, coarse);
   }
   return vineOf(parts, length, material(bark, sap, 1, side), 'vine');
 }
