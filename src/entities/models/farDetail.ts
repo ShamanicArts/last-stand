@@ -178,7 +178,7 @@ const RIBBONS_UNDER = 0.8;
  * warrior's hair is 53k triangles, more than the rest of him from afar. Null where few of its triangles are
  * ribbons'.
  */
-function ribbonIndex(geometry: Geometry): Uint32Array | null {
+export function ribbonIndex(geometry: Geometry): Uint32Array | null {
   const own = geometry.index;
   if (!own) return null;
   const count = own.count;

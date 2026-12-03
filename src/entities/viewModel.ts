@@ -217,6 +217,9 @@ let nearAnyView = false;
 /** For a harness (tools/lab): the body hidden whenever the camera comes near his neck, in any view, as it was (#601). */
 export function hideBodyNearCamera(on: boolean): void { nearAnyView = on; }
 
+/** Whether first-person view-model layer routing is currently active for `m`. */
+export const isViewModelActive = (m: Model): boolean => shown.has(m) || bodyHidden.has(m);
+
 /** Show `m` through the camera's eyes (`on`), or as a whole body; `gliding`: the camera is gliding into the eyes or
  *  out of them. Call after the camera has moved. */
 export function viewArms(m: Model, on: boolean, cam: Camera, gliding = on): void {

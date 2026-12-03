@@ -38,6 +38,8 @@ interface MaterialEntry {
   textures?: (Texture | null | undefined)[];
   texturesAt?: number;
   kind?: number;
+  /** unsubscribes `material.onDispose` once this dedicated engine material is dropped */
+  dispose?: () => void;
 }
 
 export type AnyMaterial = Material & Partial<{
@@ -85,6 +87,7 @@ export class Materials {
   private tails = new Map<number, Float32Array>();
   private shaders = new Map<string, number>();
   private volumes = new WeakMap<VolumeTexture, { id: number; version: number; cells: number }>();
+  private forgetGen = 0;
   private scratchParams = new Float32Array(32);
   private scratchMaps = new Uint32Array(4);
   private scratchLook = new Float32Array(LOOK_FLOATS);
@@ -109,12 +112,30 @@ export class Materials {
 
   /** What's kept of the materials handed over forgotten: the next frame hands each over again. */
   forget(): void {
+    this.forgetGen++;
     this.materials = new WeakMap();
     this.shared = new Map();
     this.tails = new Map();
     this.shaders = new Map();
     this.volumes = new WeakMap();
     this.joinLooks();
+  }
+
+  /** Drops an owned (`own: true`) engine material when its JS `Material` is disposed. */
+  private bindDispose(material: Material, entry: MaterialEntry): void {
+    if (entry.dispose) return;
+    const gen = this.forgetGen, core = this.core;
+    entry.dispose = material.onDispose(() => {
+      if (this.forgetGen !== gen || core.tape) return;
+      const held = this.materials.get(material);
+      if (!held) return;
+      this.materials.delete(material);
+      if (held.own && held.id) {
+        core.engine.drop_material(held.id);
+        core.held.materials--;
+      }
+      held.dispose?.();
+    });
   }
 
   /** A material's numbers, maps and key written to the scratch arrays; false for one the engine can't draw. */
@@ -308,6 +329,7 @@ export class Materials {
     if (!kept.own && kept.changes > SHARED_CHANGES) {
       kept.own = true;
       kept.id = core.engine.add_material(p, maps, key);
+      this.bindDispose(material, kept);
       core.held.materials++;
       core.freshViews();
     } else if (!kept.own) {
@@ -603,6 +625,7 @@ export class Materials {
       }
     }
     if (entry && (entry.volume !== volume || !sameMaps)) {
+      entry.dispose?.();
       core.engine.drop_material(entry.id);
       core.held.materials--;
       entry = undefined;
@@ -615,6 +638,7 @@ export class Materials {
         custom: numbers.slice(0, used), volume, extra: extra.slice(),
       };
       this.materials.set(material, entry);
+      this.bindDispose(material, entry);
       this.keepPlain(material, entry);
       core.held.materials++;
       core.stats.newMaterials++;

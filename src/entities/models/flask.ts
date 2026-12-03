@@ -85,6 +85,7 @@ export function buildFlask(kit: MaterialKit): Node {
   const g = new Node();
   const add = (geo: Geometry, m: Material, y: number, to: Node = g) => {
     const o = new Mesh(geo, m);
+    o.userData.drawsAlone = true;
     o.position.y = y;
     to.add(o);
     return o;
@@ -162,6 +163,7 @@ export function buildMug(kit: MaterialKit): Node {
   g.name = 'mug';
   const put = (geo: Geometry, m: Material, y: number): Mesh => {
     const o = new Mesh(geo, m);
+    o.userData.drawsAlone = true;
     o.position.y = y;
     o.castShadow = false;
     g.add(o);
