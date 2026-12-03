@@ -10,7 +10,7 @@ import { reachOf, readyHulls, type Reach } from './models/hulls';
 import { groundHeight } from '../world/ground';
 import { resolveWorld } from '../world/collision';
 import { beginFoeGridBatch, clearFoeGrid, endFoeGridBatch, trackFoeGridRemove, trackFoeGridStep } from '../world/foeGrid';
-import { trampleProps } from '../world/destructible';
+import { TRAMPLES_FROM, trampleProps } from '../world/destructible';
 import { AI, fx, lured } from './enemyAI';
 import { carrying, flown, HAND_OFF, placeBefore, throwOf, tipOf, tossOf, type Carry, type Toss } from './carry';
 import { lures, type Lure } from '../combat/lures';
@@ -52,6 +52,14 @@ let _frustumAt = -1;
 export function forgetFrustum(): void { _frustumAt = -1; }
 /** the foes made so far: each one's turn to be posed (`Enemy.poseTurn`) */
 let poseTurns = 0;
+let swarmBarsThisFrame = 0;
+let swarmFrameNum = 0;
+let liveCorpses = 0;
+let deathBurstsThisFrame = 0;
+const MAX_LIVE_CORPSES = 24;
+const SWARM_DISSOLVE_DUR = 0.45;
+const MAX_DISPOSE_PER_FRAME = 10;
+const pendingDispose: Enemy[] = [];
 function inView(x: number, y: number, z: number, r: number): boolean {
   if (_frustumAt !== G.time) {
     _frustumAt = G.time;
@@ -65,6 +73,14 @@ import { joinCrowd as joinPoseCrowd } from './models/pose/crowd';
 import { writeLookInputs, writePoseInputs } from './models/pose/inputs';
 import type { CrowdBody } from '../engine/crowd';
 import { crowdFar, joinCrowd, leaveCrowd } from './models/crowd';
+import {
+  borrowRig, ensureKindTemplate, releaseAllRigs, releaseRig, type PooledRig,
+} from './models/rigPool';
+import {
+  SWARM_GPU, beginSwarmFrame, canSwarmKind, clearSwarm, endSwarmFrame, ensureSwarmKind, isFeaturedLive,
+  pushSwarmAura, pushSwarmFoe, selectFeaturedLive,
+} from './models/swarmBank';
+import { initSwarmWasm, isSwarmWasmActive, stepSwarmWasm, wasmFlowMatches } from './swarmWasm';
 import { bossFrame, bossLook, checkPhase, shareHit, telegraphShare, weakLooks } from './bossKit';
 
 /** a co-op guest's copy's own evade and the host's word of it, coming back, come within this (s) */
@@ -242,7 +258,75 @@ export class Enemy {
   /** an encounter's main boss warded by its guards (`BossKitDef.ward`, told by enemyAI's `bossWard` fx) */
   warded = false;
 
-  readonly model: Model;
+  /** Owned permanent model (bosses, guards, heroes, dummies, training, standIns) vs null for rigless ECS swarm foes. */
+  private readonly ownModel: Model | null;
+  private readonly ownObj: Node | null;
+  /** Template model fallback for metadata reads on rigless ECS foes. */
+  private readonly tplModel: Model | null;
+  /** Live presentation rig borrowed from `RigPool` while featured/outlined/tossed (null for 98% of swarm foes). */
+  private rig: PooledRig | null = null;
+  /** Lightweight detached node returned by `obj` when rigless (never added to `G.scene`). */
+  private readonly stubObj = new Node();
+  /** True for pure data-only ECS swarm foes that borrow rigs lazily instead of owning an 80-node scene tree. */
+  readonly ecsMode: boolean;
+  private readonly unitSize: number;
+  private readonly unitScale: number;
+  private readonly unitLegLen: number;
+  private fxFrozen = 0;
+  private fxDissolve = 0;
+  private fxChar = 0;
+  /** True when the Rust WASM SoA sidecar should steer this foe directly from the flow field this tick. */
+  wasmFlowSteer = false;
+
+  get legLen(): number { return this.unitLegLen; }
+  get hasRig(): boolean { return this.ownModel !== null || this.rig !== null; }
+  get model(): Model { return this.ownModel ?? this.rig?.model ?? this.tplModel!; }
+  get obj(): Node {
+    if (this.ownObj) return this.ownObj;
+    if (this.rig) return this.rig.obj;
+    this.stubObj.position.set(this.pos.x, this.swarmY, this.pos.z);
+    return this.stubObj;
+  }
+
+  /** Borrows a live pooled rig on demand (for featured close-up LegIK, Quarry Mark outline, ping, or toss). */
+  ensureRig(): boolean {
+    if (this.ownModel || this.rig) return true;
+    const borrowed = borrowRig(this.type, this.def.model, this.unitSize, this.pos.x, this.swarmY, this.pos.z, this.facing);
+    if (!borrowed) return false;
+    this.rig = borrowed;
+    this.inSwarm = false;
+    const u = borrowed.model.kit.u;
+    u.uFrozen.value = this.fxFrozen;
+    u.uDissolve.value = this.fxDissolve;
+    u.uChar.value = this.fxChar;
+    u.uHit.value = this.hitT;
+    return true;
+  }
+
+  /** Updates vertical placement on both ECS swarm state (`swarmY`) and any active scene rig. */
+  setWorldY(y: number): void {
+    this.swarmY = y;
+    if (this.ownObj) this.ownObj.position.y = y;
+    else if (this.rig) this.rig.obj.position.y = y;
+    this.stubObj.position.y = y;
+  }
+
+  /** Updates full world placement on both ECS swarm state (`swarmY`) and any active scene rig. */
+  setWorldPos(x: number, y: number, z: number): void {
+    this.swarmY = y;
+    if (this.ownObj) this.ownObj.position.set(x, y, z);
+    else if (this.rig) this.rig.obj.position.set(x, y, z);
+    this.stubObj.position.set(x, y, z);
+  }
+
+  /** Returns any borrowed rig back to `RigPool` in O(1) without disposing nodes or materials. */
+  private dropRig(): void {
+    if (!this.rig) return;
+    releaseRig(this.rig);
+    this.rig = null;
+    this.look = null;
+  }
+
   /** the head turning to its target (models/ik.ts) */
   private look: LookAt | null = null;
   /** in view and within the leg IK's range, as last posed (`animate`) */
@@ -255,13 +339,17 @@ export class Enemy {
   private poseTurn = poseTurns++;
   /** Staggered cadence accumulator for dense-crowd 30 Hz posing (`CROWD_POSE_BUDGET`). */
   private poseCadence = (this.poseTurn & 1) * (0.5 / 30);
+  /** Whether this foe is currently rendered via the GPU pose-banked swarm batch (`swarmBank.ts`). */
+  private inSwarm = false;
+  private swarmY = 0;
+  private swarmDie = 0;
+  private barSuppressed = false;
   readonly height: number;
   /** how far its body reaches, drawn (models/hulls.ts): where the aim looks for it */
   readonly reach: Reach;
   /** how high over its feet what's shown over its head goes (m): over its crown (a boss's stands 1.8 times its
    *  height, and a mark over its height was inside it, hidden by its body) */
   get overHead(): number { return Math.max(this.height, this.reach.crown); }
-  readonly obj = new Node();
   aura: Mesh | null = null;
   auraMat: UnlitMaterial | null = null;
   /** its aura's material is every elite's of its colour (`sharedAura`), never disposed with it */
@@ -270,6 +358,7 @@ export class Enemy {
   bar: Label | null = null;
   /** composed bar parts updated in place as life changes (zero canvas repaints) */
   private barComposed: ComposedBar | null = null;
+  private barPaintedLife = -1;
   /** training dummies meter damage instead of losing life */
   meter: DamageMeter | null = null;
   /** a boss sharing its life with another (`EnemyDef.shares`): what of the pair's life hits on it took (the host's) */
@@ -302,22 +391,56 @@ export class Enemy {
 
     this.pos = pos.clone();
     this.facing = this.targetFacing = facing ?? Math.atan2(-pos.x, -pos.z);
+    this.unitSize = size;
 
-    this.model = standIn?.model ?? buildModel(def.model);
+    // Pure data-only ECS mode for normal + elite non-boss swarm foes: ZERO buildModel(), ZERO scene nodes, ZERO materials!
+    const canEcs = !standIn && !this.boss && !this.guard && !def.dummy && !this.training && SWARM_GPU.on > 0;
+    const tpl = canEcs ? ensureKindTemplate(typeId, def.model) : null;
+    if (tpl && tpl.swarmReady) {
+      this.ecsMode = true;
+      this.ownModel = null;
+      this.ownObj = null;
+      this.tplModel = tpl.model;
+      this.unitScale = tpl.baseScale * size;
+      this.unitLegLen = tpl.legLen * size;
+      this.height = tpl.height * size;
+      this.reach = size === 1 ? tpl.reach : {
+        top: tpl.reach.top * size,
+        out: tpl.reach.out * size,
+        crown: tpl.reach.crown * size,
+      };
+      this.inSwarm = true;
+      this.swarmY = -this.height;
+      if (hero) {
+        this.auraColor = pick(HERO.auraColors);
+        this.createBar();
+      }
+      return;
+    }
+
+    this.ecsMode = false;
+    this.tplModel = null;
+    const model = standIn?.model ?? buildModel(def.model);
+    this.ownModel = model;
+    const obj = new Node();
+    this.ownObj = obj;
+    this.unitScale = (model.root.scale.x || 1) * size;
+    this.unitLegLen = legLength(model) * size;
     // The rising branch skips updateLooks: set the projection before its first crowd row or draw.
     if (this.training && !def.dummy) {
       this.applyProjection();
-      this.model.kit.u.uFrozen.value = 0.35;
+      model.kit.u.uFrozen.value = 0.35;
     }
-    this.height = this.model.height * size;
-    this.obj.name = typeId;   // names show up in the perf report
-    this.obj.add(this.model.root);
-    if (size !== 1) this.model.root.scale.multiplyScalar(size);
-    this.reach = standIn?.reach ?? reachOf(this.model.root);
+    this.height = model.height * size;
+    obj.name = typeId;   // names show up in the perf report
+    obj.add(model.root);
+    if (size !== 1) model.root.scale.multiplyScalar(size);
+    this.reach = standIn?.reach ?? reachOf(model.root);
     if (!standIn) {
-      readyHulls(this.model.root);
-      applyShadowDetail(this.obj);
+      readyHulls(model.root);
+      applyShadowDetail(obj);
       joinCrowd(this);
+      if (!this.boss && !def.dummy && !this.training) ensureSwarmKind(typeId, this);
     }
     if (hero || this.boss) {
       const c = this.boss ? def.accent ?? 0x9a40ff : pick(HERO.auraColors);
@@ -332,18 +455,18 @@ export class Enemy {
       this.aura.userData.reach = halo ? AURA_BAND / HALO_AT : 1;
       this.aura.scale.setScalar(this.radius * (this.guard ? 1.25 : 1.6) * this.aura.userData.reach);
       this.aura.position.y = 0.05;
-      this.obj.add(this.aura);
+      obj.add(this.aura);
       this.auraColor = c;
     }
-    this.obj.position.copy(this.pos);
-    this.obj.position.y = -this.height;
-    this.model.root.rotation.y = this.facing;
-    G.scene.add(this.obj);
+    obj.position.copy(this.pos);
+    obj.position.y = -this.height;
+    model.root.rotation.y = this.facing;
+    G.scene.add(obj);
 
     // (in the village a dummy's readout shows while the hero is in the training yard alone: from play, "training dummy
     // labels only should be visible when player enters the training area")
     if (def.dummy) {
-      this.meter = new DamageMeter(def.name, () => ({ x: this.pos.x, y: this.obj.position.y + this.height + 0.3, z: this.pos.z }),
+      this.meter = new DamageMeter(def.name, () => ({ x: this.pos.x, y: obj.position.y + this.height + 0.3, z: this.pos.z }),
         () => G.arena.place !== 'village' || inYard(G.player.pos.x, G.player.pos.z));
     } else if (!this.boss || this.guard) this.createBar();
   }
@@ -351,15 +474,31 @@ export class Enemy {
   createBar(): void {
     // (an encounter's guard's bar shows from its rise, its name over it, and isn't hidden behind props: from play,
     // "Bells need a health bar", to see from the main boss how close each is to falling)
-    this.bar = anchorLabel(ORDER.bar, () => (this.alive && !this.spawning && (this.hero || this.guard || this.life < this.maxLife)
-      ? { x: this.pos.x, y: this.obj.position.y + this.height + 0.35, z: this.pos.z } : null), false, !this.guard);
+    this.bar = anchorLabel(ORDER.bar, () => (this.alive && !this.spawning && !this.barSuppressed && (this.hero || this.guard || this.life < this.maxLife)
+      ? { x: this.pos.x, y: (this.inSwarm ? this.swarmY : this.obj.position.y) + this.height + 0.35, z: this.pos.z } : null), false, !this.guard);
     this.barComposed = null;
   }
 
   /** The bar's fill updated in place when life changes (static track + scaled fill quad, zero repaints). */
   protected paintBar(): void {
     if (!this.bar) return;
+    // Cap simultaneous non-boss swarm HP bar overlay updates during massive AoEs (e.g. Glacial Nova on 500+ foes).
+    if (this.inSwarm && !this.boss && !this.hero && !this.guard) {
+      if (this.life >= this.maxLife) {
+        this.barSuppressed = true;
+        return;
+      }
+      if (swarmBarsThisFrame >= 32) {
+        this.barSuppressed = true;
+        return;
+      }
+      this.barSuppressed = false;
+      swarmBarsThisFrame++;
+    } else {
+      this.barSuppressed = false;
+    }
     const share = this.life / this.maxLife;
+    this.barPaintedLife = this.life;
     if (!this.barComposed) {
       const look = this.guard ? { ...GUARD_BAR, name: this.name, nameStyle: FOE_NAME }
         : this.hero ? { ...HERO_FOE_BAR, name: this.name, nameStyle: FOE_NAME } : FOE_BAR;
@@ -585,6 +724,64 @@ export class Enemy {
     resolveWorld(this.pos, this.radius);
   }
 
+  /** Phase 1 of the Rust WASM SoA tick: timers + AI decisions only (movement/collision/separation runs in WASM).
+   *  Returns `'wasm'` if this foe should be finished after `stepSwarmWasm`, `'done'` if already finished, or `'remove'` if dead. */
+  updatePreWasm(dt: number): 'wasm' | 'done' | 'remove' {
+    const t = G.time;
+    this.wasmFlowSteer = false;
+    if (this.deadT >= 0) return this.updateDeath(dt) ? 'done' : 'remove';
+    if (this.standIn || this.spawning > 0 || this.net || this.carried || this.tossed) {
+      return this.update(dt) ? 'done' : 'remove';
+    }
+
+    this.hitT = Math.max(0, this.hitT - dt * 4);
+    this.chill = Math.max(0, this.chill - dt);
+    this.burning = Math.max(0, this.burning - dt);
+    const frozen = this.frozen > 0, dazed = this.dazed > 0;
+    if (frozen) this.frozen = Math.max(0, this.frozen - dt);
+    if (dazed) this.dazed = Math.max(0, this.dazed - dt);
+    const rooted = this.rooted > 0;
+    if (rooted) this.rooted = Math.max(0, this.rooted - dt);
+    this.ducked = Math.max(0, this.ducked - dt);
+    this.forming = Math.max(0, this.forming - dt);
+    this.weak = Math.max(0, this.weak - dt);
+
+    this.desired.set(0, 0, 0);
+    this.targetFacing = this.facing;
+    if (this.lure && (this.lure.until <= t || !lures.includes(this.lure))) this.lure = null;
+    if (!frozen && !dazed && this.ducked <= 0 && this.pickTarget()) {
+      const farDist2 = this.def.ai === 'melee' ? 144 : this.def.ai === 'slam' ? 256 : 0;
+      const farSwarmer = farDist2 > 0 && this.ecsMode && !this.action && !this.lure
+        && G.enemies.length >= 150 && this.target !== null
+        && (this.target.pos.x - this.pos.x) ** 2 + (this.target.pos.z - this.pos.z) ** 2 > farDist2;
+      if (farSwarmer && ((this.id + swarmFrameNum) & 1) === 1 && wasmFlowMatches(this)) {
+        // Let Rust WASM SoA steer directly from the matching flow field in O(1); seed current velocity as fallback
+        // so an empty/rebuilding flow cell never brakes a moving foe toward zero.
+        this.wasmFlowSteer = true;
+        this.desired.copy(this.vel);
+        this.faceTo(this.target!.pos.x, this.target!.pos.z);
+      } else if (this.lure && !this.def.ignoresLures) {
+        lured(this, this.lure);
+      } else {
+        AI[this.def.ai](this, dt);
+      }
+      this.tickAction(dt);
+      this.cd -= dt;
+    }
+    return 'wasm';
+  }
+
+  /** Phase 3 of the Rust WASM SoA tick: animate/pack GPU swarm instance + updateLooks after WASM moved & separated. */
+  updatePostWasm(dt: number): void {
+    const t = G.time;
+    const frozen = this.frozen > 0;
+    if (this.radius >= TRAMPLES_FROM && !G.arena.room) trampleProps(this.pos.x, this.pos.z, this.radius);
+    const speedK = Math.hypot(this.vel.x, this.vel.z) / Math.max(this.speed, 1e-3);
+    this.animate(frozen && !this.meter ? 0 : dt, frozen ? this.frozenAt : t, Math.min(1, speedK));
+    if (!frozen) this.frozenAt = t;
+    this.updateLooks(dt, t, frozen);
+  }
+
   // --- update ------------------------------------------------------------------
   /** Returns false when the enemy has finished dying and can be removed. */
   update(dt: number): boolean {
@@ -594,8 +791,13 @@ export class Enemy {
     if (this.spawning > 0) {
       this.spawning = Math.max(0, this.spawning - dt);
       const k = 1 - this.spawning / RISE_TIME;
-      this.obj.position.y = -this.height * (1 - k) ** 2;
-      if (Math.random() < 0.6) particles.glow.spawn({
+      const riseY = -this.height * (1 - k) ** 2;
+      if (this.ecsMode && !this.rig) {
+        this.swarmY = riseY;
+      } else {
+        this.obj.position.y = riseY;
+      }
+      if (G.enemies.length < 150 && Math.random() < 0.6) particles.glow.spawn({
         x: this.pos.x + rand(-0.6, 0.6), y: 0.1, z: this.pos.z + rand(-0.6, 0.6), vy: rand(1, 3),
         life: 0.6, size: 0.4, sizeEnd: 0.05, color: col(0xb050ff, 2.5), colorEnd: col(0x400080, 0.5),
       });
@@ -622,9 +824,19 @@ export class Enemy {
     if (this.carried || this.tossed) return this.updateCarried(dt, t, frozen);
     if (this.lure && (this.lure.until <= t || !lures.includes(this.lure))) this.lure = null;
     if (!frozen && !dazed && this.ducked <= 0 && this.pickTarget()) {
-      // (a foe a lure never draws fights on: the Rootmother)
-      if (this.lure && !this.def.ignoresLures) lured(this, this.lure);
-      else AI[this.def.ai](this, dt);
+      // Stagger AI steering every 2nd frame for far swarm foes (>14 m) when >=200 foes are alive;
+      // velocity integration & actions still run smoothly every frame.
+      const staggerAi = this.inSwarm && !this.action && G.enemies.length >= 200
+        && ((this.id + swarmFrameNum) & 1) === 1
+        && this.target !== null
+        && (this.target.pos.x - this.pos.x) ** 2 + (this.target.pos.z - this.pos.z) ** 2 > 196;
+      if (staggerAi) {
+        this.desired.copy(this.vel);
+      } else if (this.lure && !this.def.ignoresLures) {
+        lured(this, this.lure);
+      } else {
+        AI[this.def.ai](this, dt);
+      }
       this.tickAction(dt);
       this.cd -= dt;
     }
@@ -688,11 +900,32 @@ export class Enemy {
   }
 
   private updateLooks(dt: number, t: number, frozen: boolean): boolean {
+    if (this.ecsMode && !this.rig) {
+      // Pure data-only ECS swarm looks: zero kit.u uniform writes, lazy HP bar only when damaged inside 32-bar cap.
+      if (this.def.evade) this.fxDissolve = this.goneTo ? 1 : this.forming / BLINK_FORM;
+      this.fxFrozen = damp(this.fxFrozen, frozen ? 1 : this.chill > 0 ? 0.35 : 0, 10, dt);
+      if (this.burning > 0 && dt > 0) {
+        this.fxChar = Math.min(1, this.fxChar + dt * 0.8);
+        if (G.enemies.length < 150) burnFlames(this, dt);
+      }
+      if (this.dazed > 0 && G.enemies.length < 150) dazedStars(this.pos.x, this.swarmY + this.overHead + 0.25, this.pos.z, t, this.dazed);
+      if (this.hero) {
+        if (!this.bar) this.createBar();
+        if (this.bar && (!this.barComposed || this.life !== this.barPaintedLife)) this.paintBar();
+      } else if (this.life < this.maxLife) {
+        if (!this.bar && swarmBarsThisFrame < 32) this.createBar();
+        if (this.bar) this.paintBar();
+      }
+      return true;
+    }
     const projection = this.training && this.type !== 'dummy';
     if (this.def.evade) this.model.kit.u.uDissolve.value = this.goneTo ? 1 : this.forming / BLINK_FORM;
     if (projection) this.applyProjection();
     this.model.kit.u.uFrozen.value = damp(this.model.kit.u.uFrozen.value, frozen ? 1 : projection ? 0.35 : this.chill > 0 ? 0.35 : 0, 10, dt);
     this.model.kit.u.uHit.value = this.hitT;
+    this.fxFrozen = this.model.kit.u.uFrozen.value;
+    this.fxDissolve = this.model.kit.u.uDissolve.value;
+    this.fxChar = this.model.kit.u.uChar.value;
     if (this.burning > 0 && dt > 0) burnFlames(this, dt);
     if (this.dazed > 0) dazedStars(this.pos.x, this.obj.position.y + this.overHead + 0.25, this.pos.z, t, this.dazed);
     this.paintBar();
@@ -708,15 +941,120 @@ export class Enemy {
     const speedSq = this.vel.x * this.vel.x + this.vel.z * this.vel.z;
     if (speedSq < 1e-8) return;
     const speed = Math.sqrt(speedSq);
-    const legs = this.posedBy ?? (this.model.joints?.root.userData.legs as LegIK | undefined);
-    const gait = speed * gaitRate(speed, legLength(this.model)) * (this.def.gait ?? 2.3) / 2.3;
+    const gait = speed * gaitRate(speed, this.unitLegLen) * (this.def.gait ?? 2.3) / 2.3;
+    if (this.inSwarm || !this.hasRig) {
+      this.phase += dt * gait;
+      return;
+    }
+    const legs = this.crowdBodyRef() ?? (this.model.joints?.root.userData.legs as LegIK | undefined);
     this.phase = (legs?.setOff(this.phase) ?? this.phase) + dt * gait * (legs?.cadence ?? 1);
   }
 
+  private crowdBodyRef(): CrowdBody | null | undefined {
+    return this.rig ? this.rig.posedBy : this.posedBy;
+  }
+
   animate(dt: number, t: number, move: number): void {
+    const cam = G.camera.position;
+    const ground = groundHeight(this.pos.x, this.pos.z);
+    const curY = this.inSwarm || !this.hasRig ? this.swarmY : this.obj.position.y;
+    const camDist = Math.hypot(cam.x - this.pos.x, cam.y - curY, cam.z - this.pos.z);
+
+    if (this.ecsMode) {
+      const wantsLive = !this.spawning && this.alive && this.deadT < 0 && (
+        G.enemies.length < SWARM_GPU.from || isFeaturedLive(this.id) || !!this.tossed || !!this.goneTo || this.forming > 0 || this.ducked > 0
+      );
+      if (!wantsLive || !this.ensureRig()) {
+        if (this.rig) {
+          this.swarmY = this.rig.obj.position.y;
+          this.dropRig();
+        }
+        this.inSwarm = true;
+        if (!this.spawning) {
+          this.swarmY = damp(this.swarmY, ground, 12, G.dt);
+        }
+        if (!inView(this.pos.x, this.swarmY + this.height * 0.5, this.pos.z, Math.max(this.height, this.hero ? this.radius * 1.7 : 0))) return;
+        const actionKind = this.action
+          ? (this.action.name === 'attack' ? 1 : this.action.name === 'slam' ? 2 : this.action.name === 'throw' ? 3 : 0)
+          : 0;
+        const attackT = actionKind > 0 && this.action
+          ? Math.min(1, this.action.t / Math.max(0.01, this.action.dur))
+          : -1;
+        pushSwarmFoe(
+          this.type,
+          this.pos.x,
+          this.swarmY,
+          this.pos.z,
+          this.facing,
+          this.unitScale,
+          this.phase,
+          move,
+          attackT,
+          t,
+          this.fxDissolve,
+          this.fxFrozen,
+          this.fxChar,
+          this.hitT,
+          actionKind,
+        );
+        if (this.hero && this.auraColor !== null && this.alive) {
+          pushSwarmAura(this.pos.x, this.swarmY, this.pos.z, this.radius, t + this.phase, this.auraColor, 0.5 + Math.sin(t * 4) * 0.2);
+        }
+        return;
+      }
+      // Borrowed live pooled rig: fall through to standard live LegIK + pose_crowd path!
+    }
+
+    // Hard featured-live budget (`SWARM_GPU.maxLive` closest foes) for owned-model enemies when swarm is active.
+    const useSwarm = !this.ecsMode && SWARM_GPU.on > 0
+      && G.enemies.length >= SWARM_GPU.from
+      && this.alive && !this.boss && !this.tossed && !this.spawning
+      && this.deadT < 0 && !this.goneTo && this.forming <= 0 && !this.ducked && !this.def.dummy
+      && !this.training
+      && !isFeaturedLive(this.id)
+      && canSwarmKind(this.type);
+    if (useSwarm) {
+      if (!this.inSwarm) {
+        this.inSwarm = true;
+        this.swarmY = this.obj.position.y;
+        this.model.root.visible = false;
+        if (!this.aura) this.obj.visible = false;
+      }
+      this.swarmY = damp(this.swarmY, ground, 12, G.dt);
+      if (this.aura) {
+        this.obj.position.set(this.pos.x, this.swarmY, this.pos.z);
+      }
+      if (!inView(this.pos.x, this.swarmY + this.height * 0.5, this.pos.z, this.height)) return;
+      const attackT = this.action && this.action.name === 'attack'
+        ? Math.min(1, this.action.t / Math.max(0.01, this.action.dur))
+        : -1;
+      const u = this.model.kit.u;
+      pushSwarmFoe(
+        this.type,
+        this.pos.x,
+        this.swarmY,
+        this.pos.z,
+        this.facing,
+        this.unitScale,
+        this.phase,
+        move,
+        attackT,
+        t,
+        u.uDissolve.value,
+        u.uFrozen.value,
+        u.uChar.value,
+        this.hitT,
+      );
+      return;
+    }
+    if (this.inSwarm) {
+      this.inSwarm = false;
+      this.obj.position.y = this.swarmY;
+      this.model.root.visible = true;
+      this.obj.visible = true;
+    }
     this.obj.position.x = this.pos.x;
     this.obj.position.z = this.pos.z;
-    const ground = groundHeight(this.pos.x, this.pos.z);
     if (this.tossed) this.obj.position.y = ground + this.tossed.y;
     else if (!this.spawning) {
       // (ducked, drawn down into the ground but for its top: entities/evade.ts)
@@ -724,11 +1062,17 @@ export class Enemy {
       this.sunk = duckDepth(this.ducked, this.duckFor) * Math.max(0, this.height - (this.def.evade?.top ?? this.height));
       this.obj.position.y -= this.sunk;
     }
+    if (this.rig) {
+      this.swarmY = this.rig.obj.position.y;
+      if (this.ecsMode && this.hero && this.auraColor !== null && this.alive
+        && inView(this.pos.x, this.swarmY + 0.05, this.pos.z, this.radius * 1.7)) {
+        pushSwarmAura(this.pos.x, this.swarmY, this.pos.z, this.radius, t + this.phase, this.auraColor, 0.5 + Math.sin(t * 4) * 0.2);
+      }
+    }
     // (thrown, tipped back about its own side as it flies: turned first, then tipped)
     this.model.root.rotation.set(this.tossed ? tipOf(this.tossed) : 0, this.facing, 0, 'YXZ');
     // (from afar its body drawn from fewer triangles, as a hero's: models/farDetail.ts)
-    const camDist = G.camera.position.distanceTo(this.obj.position);
-    crowdFar(this, camDist);
+    crowdFar(this.rig ? this.rig.crowdBody : this, camDist);
     // the leg IK only where its feet are seen: in view and (on Low) near the player
     const legs = this.model.joints?.root.userData.legs as LegIK | undefined;
     const q = QUALITY[qualityLevel()];
@@ -777,6 +1121,13 @@ export class Enemy {
 
   /** Its body in the engine's crowd, joined as it's first posed in the engine (none: posed in script). */
   private crowdBody(): CrowdBody | null {
+    if (this.rig) {
+      if (this.rig.posedBy !== undefined) return this.rig.posedBy;
+      const joined = joinPoseCrowd(this.rig.model, this.type);
+      if (joined === 'later') return null;
+      this.rig.posedBy = joined;
+      return joined;
+    }
     if (this.posedBy !== undefined) return this.posedBy;
     const joined = joinPoseCrowd(this.model, this.type);
     if (joined === 'later') return null;
@@ -786,6 +1137,7 @@ export class Enemy {
 
   /** Its body let go by the engine's crowd: posed in script from here (its ragdoll's, its last pose as it stands). */
   private leavePoseCrowd(): void {
+    if (this.ecsMode) return;
     this.posedBy?.drop();
     this.posedBy = null;
   }
@@ -858,6 +1210,21 @@ export class Enemy {
     this.alive = false;
     this.life = 0;
     this.deadT = 0;
+    const useSwarmDeath = this.ecsMode || (this.inSwarm && !this.boss && !this.hero && !this.guard
+      && (liveCorpses >= MAX_LIVE_CORPSES || G.enemies.length >= 100));
+    if (this.ecsMode) {
+      if (this.rig) {
+        this.swarmY = this.rig.obj.position.y;
+        this.dropRig();
+      }
+      this.inSwarm = true;
+    } else if (this.inSwarm && !useSwarmDeath) {
+      this.inSwarm = false;
+      this.obj.position.set(this.pos.x, this.swarmY, this.pos.z);
+      this.model.root.rotation.set(0, this.facing, 0, 'YXZ');
+      this.model.root.visible = true;
+      this.obj.visible = true;
+    }
     this.carried = null;
     this.tossed = null;
     this.ownFor = -1;
@@ -869,12 +1236,22 @@ export class Enemy {
     this.barComposed = null;
     const c = this.auraColor ?? 0x7dffd0;
     const center = new Vec3(this.pos.x, this.height * 0.5, this.pos.z);
-    burst(center, { count: this.boss ? 120 : 26, color: c, speed: this.boss ? 9 : 5, up: 3, life: 0.9, size: 0.3 });
-    smokePuff(this.pos, { count: this.boss ? 20 : 5, size: this.radius * 1.5, sizeEnd: this.radius * 3 });
-    if (this.boss) flash({ color: this.def.accent ?? 0xb070ff, intensity: 80, distance: 20, life: 1.2, pos: center });
-    sfx.enemyDie();
+    if (this.boss || G.enemies.length < 100 || deathBurstsThisFrame < 8) {
+      deathBurstsThisFrame++;
+      burst(center, { count: this.boss ? 120 : 26, color: c, speed: this.boss ? 9 : 5, up: 3, life: 0.9, size: 0.3 });
+      smokePuff(this.pos, { count: this.boss ? 20 : 5, size: this.radius * 1.5, sizeEnd: this.radius * 3 });
+      if (this.boss) flash({ color: this.def.accent ?? 0xb070ff, intensity: 80, distance: 20, life: 1.2, pos: center });
+      sfx.enemyDie();
+    }
     this.fling = fling;
     this.leavePoseCrowd();
+    if (useSwarmDeath) {
+      // Keep dying swarm foes inside the GPU swarm batch with fast dissolve + sink instead of spawning 100s of CPU ragdolls.
+      this.swarmDie = 0.001;
+      if (this.aura) this.aura.visible = false;
+      emit('enemyKilled', this);
+      return;
+    }
     // (its ring fades as it lies: a material of its own from here)
     if (this.auraShared && this.auraMat && this.aura) {
       this.auraMat = this.auraMat.clone();
@@ -882,12 +1259,43 @@ export class Enemy {
       this.auraShared = false;
     }
     this.corpse = new Corpse(this, fling);
+    liveCorpses++;
     emit('enemyKilled', this);
   }
 
   /** Its body falling, lying and dissolving (entities/corpse.ts); false once it's gone. */
   updateDeath(dt: number): boolean {
     this.deadT += dt;
+    if (this.swarmDie > 0) {
+      this.swarmDie += dt;
+      if (this.swarmDie >= SWARM_DISSOLVE_DUR) return false;
+      this.swarmY -= dt * 1.1;
+      if (inView(this.pos.x, this.swarmY + this.height * 0.5, this.pos.z, this.height)) {
+        const frozen = this.ecsMode ? this.fxFrozen : this.model.kit.u.uFrozen.value;
+        const char = this.ecsMode ? this.fxChar : this.model.kit.u.uChar.value;
+        pushSwarmFoe(
+          this.type,
+          this.pos.x,
+          this.swarmY,
+          this.pos.z,
+          this.facing,
+          this.unitScale,
+          this.phase,
+          0,
+          -1,
+          G.time,
+          Math.min(1, this.swarmDie / SWARM_DISSOLVE_DUR),
+          frozen,
+          char,
+          0,
+        );
+        if (this.ecsMode && this.hero && this.auraColor !== null) {
+          const fade = Math.max(0, 1 - this.swarmDie / SWARM_DISSOLVE_DUR) * 0.6;
+          if (fade > 0.01) pushSwarmAura(this.pos.x, this.swarmY, this.pos.z, this.radius, G.time + this.phase, this.auraColor, fade);
+        }
+      }
+      return true;
+    }
     return this.corpse!.update(dt);
   }
 
@@ -895,12 +1303,18 @@ export class Enemy {
   get castsShadow(): boolean { return !this.training && !this.corpse?.fading && !this.goneTo; }
 
   dispose(): void {
-    leaveCrowd(this);
-    this.leavePoseCrowd();
-    this.corpse?.dispose();
+    if (this.corpse) liveCorpses = Math.max(0, liveCorpses - 1);
     removeLabel(this.bar);
     this.bar = null;
     this.barComposed = null;
+    if (this.ecsMode) {
+      // Pure data-only ECS foe: O(1) rig return, ZERO scene node/material/skeleton teardown!
+      this.dropRig();
+      return;
+    }
+    leaveCrowd(this);
+    this.leavePoseCrowd();
+    this.corpse?.dispose();
     this.meter?.dispose();
     G.scene.remove(this.obj);
     // model geometry is built per enemy; free it (the aura ring is shared)
@@ -927,28 +1341,77 @@ function sharedAura(color: number): UnlitMaterial {
   return material;
 }
 
+const wasmPostList: Enemy[] = [];
+const wasmIntegrateSet = new Set<Enemy>();
+
 export function updateEnemies(dt: number): void {
   const list = G.enemies;
+  swarmBarsThisFrame = 0;
+  deathBurstsThisFrame = 0;
+  swarmFrameNum++;
+  initSwarmWasm();
   beginFoeGridBatch(list);
+  beginSwarmFrame();
+  selectFeaturedLive(list);
   try {
-    for (let i = list.length - 1; i >= 0; i--) {
-      const e = list[i];
-      const ox = e.pos.x, oz = e.pos.z;
-      if (!e.update(dt)) {
-        e.dispose();
-        list.splice(i, 1);
-        trackFoeGridRemove();
-      } else {
-        trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
+    if (isSwarmWasmActive(list.length)) {
+      wasmPostList.length = 0;
+      wasmIntegrateSet.clear();
+      for (let i = list.length - 1; i >= 0; i--) {
+        const e = list[i];
+        const ox = e.pos.x, oz = e.pos.z;
+        const res = e.updatePreWasm(dt);
+        if (res === 'remove') {
+          if (e.ecsMode) e.dispose();
+          else pendingDispose.push(e);
+          list[i] = list[list.length - 1];
+          list.pop();
+          trackFoeGridRemove();
+        } else if (res === 'wasm') {
+          wasmPostList.push(e);
+          wasmIntegrateSet.add(e);
+        } else {
+          trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
+        }
+      }
+      // Single Rust WASM SoA call: flow steering + velocity integration + obstacle/wall resolve + spatial-hash separation!
+      stepSwarmWasm(list, wasmIntegrateSet, dt);
+      for (let i = 0; i < wasmPostList.length; i++) {
+        wasmPostList[i].updatePostWasm(dt);
+      }
+      wasmPostList.length = 0;
+      wasmIntegrateSet.clear();
+    } else {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const e = list[i];
+        const ox = e.pos.x, oz = e.pos.z;
+        if (!e.update(dt)) {
+          if (e.ecsMode) e.dispose();
+          else pendingDispose.push(e);
+          list[i] = list[list.length - 1];
+          list.pop();
+          trackFoeGridRemove();
+        } else {
+          trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
+        }
       }
     }
   } finally {
+    endSwarmFrame();
     endFoeGridBatch();
+  }
+  // Spread heavy scene/WASM teardowns across frames for owned-model enemies so mass AoE kills never freeze the main thread.
+  for (let d = 0; d < MAX_DISPOSE_PER_FRAME && pendingDispose.length > 0; d++) {
+    pendingDispose.pop()!.dispose();
   }
 }
 
 export function clearEnemies(): void {
   for (const e of G.enemies) e.dispose();
   G.enemies.length = 0;
+  while (pendingDispose.length > 0) pendingDispose.pop()!.dispose();
+  releaseAllRigs();
+  liveCorpses = 0;
   clearFoeGrid();
+  clearSwarm();
 }

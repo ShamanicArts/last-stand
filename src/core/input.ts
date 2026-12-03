@@ -218,7 +218,17 @@ function aimAlong(far: number, offHero = false): void {
   for (const e of G.enemies) {
     if (!e.alive || e.ally) continue;
     const y0 = e.obj.position.y, out = Math.max(e.radius * ROUND, e.reach.out), t = cylinder(r, e.pos.x, e.pos.z, out, y0, y0 + Math.max(e.height * 1.1, e.reach.top));
-    if (t < best) near.push([t, () => { const h = castSolid(e.obj, ray); if (h) _hits.push(h); }, e]);
+    if (t < best) {
+      if (e.hasRig) {
+        near.push([t, () => { const h = castSolid(e.obj, ray); if (h) _hits.push(h); }, e]);
+      } else {
+        const hitR = Math.max(e.radius, e.reach.out * 0.72), topY = y0 + Math.max(e.height, e.reach.crown);
+        near.push([t, () => {
+          const hitT = cylinder(r, e.pos.x, e.pos.z, hitR, y0, topY);
+          if (hitT < ray.far && hitT >= ray.near) _hits.push({ distance: hitT, point: r.at(hitT, new Vec3()), object: e.obj } as Hit);
+        }, e]);
+      }
+    }
   }
   for (const o of G.arena.obstacles) {
     const base = groundHeight(o.x, o.z), t = cylinder(r, o.x, o.z, o.r * ROUND, base, base + o.h * ROUND);

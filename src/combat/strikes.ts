@@ -20,6 +20,7 @@ export interface Struck { head: boolean }
  * between their shoulders, under a hump or horns that a share of the height would have taken for one.
  */
 export function onHead(e: Enemy, hit: Hit): boolean {
+  if (!e.hasRig) return hit.point.y >= e.obj.position.y + e.height * 0.72;
   const head = e.model.joints?.head ?? e.model.head;
   if (!head) return false;
   for (let o: Node | null = (hit as Partial<HullHit>).joint ?? hit.object; o && o !== e.obj; o = o.parent) {
@@ -53,6 +54,37 @@ export function strikesBody(e: Enemy, a: Vec3, b: Vec3, around = 0, struck?: Str
   if (top !== null) return strikesDucked(e, top, a, b, around);
   const dx = b.x - a.x, dz = b.z - a.z, base = e.obj.position.y;
   if (Math.min(a.y, b.y) > base + Math.max(e.height, e.reach.top) || Math.max(a.y, b.y) < base) return -1;
+  if (!e.hasRig) {
+    const r = e.radius + Math.min(around, BODY_THICK);
+    const fx = a.x - e.pos.x, fz = a.z - e.pos.z;
+    const qa = dx * dx + dz * dz, qb = 2 * (fx * dx + fz * dz), qc = fx * fx + fz * fz - r * r;
+    let tx0 = 0, tx1 = 1;
+    if (qa < 1e-9) {
+      if (qc > 0) return -1;
+    } else {
+      const disc = qb * qb - 4 * qa * qc;
+      if (disc < 0) return -1;
+      const sq = Math.sqrt(disc);
+      tx0 = Math.max(0, (-qb - sq) / (2 * qa));
+      tx1 = Math.min(1, (-qb + sq) / (2 * qa));
+      if (tx0 > tx1) return -1;
+    }
+    const dy = b.y - a.y, yTop = base + e.height;
+    let ty0 = 0, ty1 = 1;
+    if (Math.abs(dy) < 1e-9) {
+      if (a.y < base || a.y > yTop) return -1;
+    } else {
+      const tA = (base - a.y) / dy, tB = (yTop - a.y) / dy;
+      ty0 = Math.max(0, Math.min(tA, tB));
+      ty1 = Math.min(1, Math.max(tA, tB));
+      if (ty0 > ty1) return -1;
+    }
+    const tEnter = Math.max(tx0, ty0);
+    if (tEnter > Math.min(tx1, ty1)) return -1;
+    const hitY = a.y + dy * tEnter;
+    if (struck) struck.head = hitY >= base + e.height * 0.72;
+    return tEnter;
+  }
   if (entry(a.x, a.z, dx, dz, e.pos.x, e.pos.z, Math.max(e.radius, e.reach.out)) < 0) return -1;
   const length = a.distanceTo(b);
   if (length < 1e-6) return -1;

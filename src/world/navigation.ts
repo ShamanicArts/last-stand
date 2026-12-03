@@ -12,8 +12,12 @@
 // Every other foe goes round them; where no way round is left (`navTarget` says so), it breaks its way through the
 // breakable prop across its line (`propAcross`, enemyAI's `chase`).
 import { G } from '../state';
+import { tunable } from '../core/tuning';
 import type { Obstacle } from '../types';
 import { state as propState, TRAMPLES_FROM } from './destructible';
+
+/** O(1) precomputed flow-field gradient lookup for swarming foes (`--tune flowFast.on=0` disables for A/B). */
+export const FLOW_FAST = tunable('flowFast', { on: 1, from: 40 });
 
 /** cell size (m), and how often a field follows the player (s) */
 const CELL = 0.5, REFRESH = 0.2;
@@ -46,7 +50,9 @@ interface Laid { x: number; z: number; r: number; breaks: boolean }
 const laidOf = (o: Obstacle): Laid => ({ x: o.x, z: o.z, r: o.r, breaks: !!o.prop });
 const sameLaid = (laid: Laid, o: Obstacle): boolean =>
   laid.x === o.x && laid.z === o.z && laid.r === o.r && laid.breaks === !!o.prop;
-interface Field { r: number; open: Uint8Array; cost: Float32Array; t: number; cell: number }
+interface Field {
+  r: number; open: Uint8Array; cost: Float32Array; dirX: Float32Array; dirZ: Float32Array; t: number; cell: number;
+}
 
 let grid: Grid | null = null;
 const fields = new Map<number, Field>();
@@ -58,6 +64,34 @@ let rebuiltAt = -1;
 export function forgetFields(): void {
   fields.clear();
   rebuiltAt = -1;
+}
+
+/** Exposes an active, up-to-date flow-field gradient buffer tagged with its player slot, trample policy, and max radius. */
+export function flowFieldForWasm(): {
+  n: number;
+  cell: number;
+  half: number;
+  t: number;
+  targetCell: number;
+  slot: number;
+  trample: boolean;
+  r: number;
+  dirX: Float32Array;
+  dirZ: Float32Array;
+} | null {
+  if (!grid || fields.size === 0 || grid.obstacles !== G.arena.obstacles || grid.rev !== propState.rev) return null;
+  for (const [key, f] of fields.entries()) {
+    if (f.t <= 0) continue;
+    const trample = key >= 100000;
+    const slot = Math.floor((key % 100000) / 1000);
+    const p = G.players.find((q) => q.slot === slot && q.active);
+    if (!p || f.cell !== cellOf(grid, p.pos.x, p.pos.z)) continue;
+    return {
+      n: grid.n, cell: CELL, half: grid.half, t: f.t, targetCell: f.cell,
+      slot, trample, r: f.r, dirX: f.dirX, dirZ: f.dirZ,
+    };
+  }
+  return null;
 }
 
 /** The clearance grid of the current biome: made for a biome's obstacles, and patched where a prop breaks, comes
@@ -238,7 +272,10 @@ function getField(g: Grid, r: number, tx: number, tz: number, slot: number): Fie
     const open = new Uint8Array(g.n * g.n);
     const clear = through ? g.firm : g.clear;
     for (let c = 0; c < open.length; c++) open[c] = clear[c] >= size + MARGIN * 0.5 ? 1 : 0;
-    f = { r: size, open, cost: new Float32Array(g.n * g.n), t: 0, cell: -1 };
+    f = {
+      r: size, open, cost: new Float32Array(g.n * g.n),
+      dirX: new Float32Array(g.n * g.n), dirZ: new Float32Array(g.n * g.n), t: 0, cell: -1,
+    };
     fields.set(key, f);
   }
   const { open, cost } = f, { n, steps, weights, sideX, sideZ } = g;
@@ -266,6 +303,41 @@ function getField(g: Grid, r: number, tx: number, tz: number, slot: number): Fie
       if (k >= 4 && (!open[c + sideX[k]] || !open[c + sideZ[k]])) continue;
       const v = base + weights[k];
       if (v < cost[nc]) { cost[nc] = v; push(cost, nc); }
+    }
+  }
+  // Precompute normalized downhill flow vectors once per field refresh (0.2 s) for O(1) swarm steering.
+  const { dirX, dirZ } = f;
+  for (let j = 1; j < n - 1; j++) {
+    const row = j * n;
+    for (let i = 1; i < n - 1; i++) {
+      const c = row + i;
+      const c0 = cost[c];
+      if (!Number.isFinite(c0)) { dirX[c] = 0; dirZ[c] = 0; continue; }
+      const cL = Number.isFinite(cost[c - 1]) ? cost[c - 1] : c0;
+      const cR = Number.isFinite(cost[c + 1]) ? cost[c + 1] : c0;
+      const cU = Number.isFinite(cost[c - n]) ? cost[c - n] : c0;
+      const cD = Number.isFinite(cost[c + n]) ? cost[c + n] : c0;
+      let vx = cL - cR;
+      let vz = cU - cD;
+      const len = Math.hypot(vx, vz);
+      if (len > 1e-5) {
+        dirX[c] = vx / len;
+        dirZ[c] = vz / len;
+      } else {
+        // Fall back to steepest single open neighbor if symmetric.
+        let best = -1, bestCost = c0;
+        for (let d = 0; d < 8; d++) {
+          const nc = c + steps[d];
+          if (cost[nc] < bestCost) { bestCost = cost[nc]; best = nc; }
+        }
+        if (best >= 0) {
+          const dx = cx(g, best) - cx(g, c), dz = cz(g, best) - cz(g, c);
+          const bl = Math.hypot(dx, dz) || 1;
+          dirX[c] = dx / bl; dirZ[c] = dz / bl;
+        } else {
+          dirX[c] = 0; dirZ[c] = 0;
+        }
+      }
     }
   }
   f.t = G.time; f.cell = target;
@@ -296,6 +368,15 @@ export function navTarget(x: number, z: number, r: number, tx: number, tz: numbe
     }
     if (best < 0) return false;   // no way round: walking straight, and the caller may break its way through
     c = best;
+  }
+  // Fast O(1) flow-field vector steering for dense crowds (avoids 20-step lineClear obstacle scans per foe).
+  if (FLOW_FAST.on && G.enemies.length >= FLOW_FAST.from) {
+    const vx = f.dirX[c], vz = f.dirZ[c];
+    if (vx * vx + vz * vz > 1e-4) {
+      out.x = x + vx * 2.5;
+      out.z = z + vz * 2.5;
+      return true;
+    }
   }
   // follow the path downhill, keeping the furthest cell still in plain sight
   let seen = c;

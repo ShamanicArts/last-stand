@@ -614,6 +614,8 @@ export function eachAsOne(visit: (body: CrowdBody, one: AsOne) => void): void {
 export function syncAsOneShadows(force = false): number {
   const gen = shadowGen;
   for (const [body, one] of drawn) {
+    // Skip hidden GPU-swarm foes (their bodyAsOne shadow casters aren't drawn while in swarm batch).
+    if (!body.model.root.visible) continue;
     const casts = body.castsShadow;
     if (!force && one.lastShadowGen === gen && casts === one.lastCasts) continue;
     one.lastCasts = casts;
@@ -649,6 +651,23 @@ export const holderAsOne = (): Node | null => holder;
 
 /** Whether `body` is drawn as one. */
 export const drawnAsOne = (body: CrowdBody): boolean => drawn.has(body);
+
+/** Exposes a body's merged scene slots and skeleton so `swarmBank` can bake a GPU pose bank without re-merging. */
+export function asOneSwarmData(body: CrowdBody): {
+  skeleton: Skeleton;
+  meshes: readonly SkinnedMesh[];
+  geometries: readonly Geometry[];
+  slotCount: number;
+} | null {
+  const one = drawn.get(body);
+  if (!one) return null;
+  return {
+    skeleton: one.skeleton,
+    meshes: one.meshes,
+    geometries: one.kind.geometries,
+    slotCount: one.kind.slotFrom.length,
+  };
+}
 
 /** The meshes `body` is drawn as, none when it's drawn piece by piece: what a harness counts as the body's. */
 export const meshesAsOne = (body: CrowdBody): readonly Mesh[] => drawn.get(body)?.meshes ?? [];

@@ -724,6 +724,10 @@ function giveLoot(p: Player, item: Item): void {
   else runHooks.loot(p, item);
 }
 
+let lootFxAt = -1;
+let lootFxCount = 0;
+let lootUiQueued = false;
+
 /**
  * Loot goes straight into the run's bag, with nothing on the floor. Only its rarity shows (a
  * "+1 Epic" over the player and the HUD's counts) until the run is banked.
@@ -732,8 +736,23 @@ export function gainLoot(item: Item): void {
   const r = G.run;
   if (!r || r.training || G.player.out) return;
   r.bag.push(item);
-  const info = rarityOf(item.rarity), p = G.player.pos;
-  floatText(p.x, 2.7, p.z, `+1 ${info.name}`, 'info', info.color);
-  sfx.loot(rarityIndex(item.rarity));
-  emit('lootGained', item);
+  if (lootFxAt !== G.time) {
+    lootFxAt = G.time;
+    lootFxCount = 0;
+  }
+  // Throttle per-frame loot floaters/SFX and coalesce DOM spoils rebuilds so mass AoE kills don't paint 200 canvas labels + 200 DOM rebuilds in one tick.
+  if (lootFxCount < 4) {
+    lootFxCount++;
+    const info = rarityOf(item.rarity), p = G.player.pos;
+    floatText(p.x, 2.7, p.z, `+1 ${info.name}`, 'info', info.color);
+    if (lootFxCount === 1) sfx.loot(rarityIndex(item.rarity));
+  }
+  if (!lootUiQueued) {
+    lootUiQueued = true;
+    const run = r;
+    queueMicrotask(() => {
+      lootUiQueued = false;
+      if (G.run === run) emit('lootGained', item);
+    });
+  }
 }

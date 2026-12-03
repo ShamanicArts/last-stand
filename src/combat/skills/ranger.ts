@@ -191,6 +191,7 @@ export function arrowBlow(e: Enemy, at: Vec3, vel: Vec3, force: number): Blow {
 }
 
 export function intoFoe(e: Enemy, at: Vec3, vel: Vec3): void {
+  if (!e.hasRig) return;
   // (it rides the body as it falls, until the body dissolves)
   const dir = _d.copy(vel).normalize(), gone = () => !e.obj.parent || (!e.alive && e.model.kit.u.uDissolve.value > 0.25);
   if (stickIn(e.obj, _e.copy(at).addScaledVector(dir, -2), dir, gone)) return;
