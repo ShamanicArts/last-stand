@@ -16,6 +16,11 @@ import type { Obstacle } from '../types';
 import { entry, strikesBody, strikesWithPoint, type Struck } from './strikes';
 import { evades, SEEN_AHEAD, type Threat } from '../entities/evade';
 import { cutVineAlong } from '../entities/throws';
+import {
+  beginFoeGridBatch, endFoeGridBatch, foeGridHasEvaders, foeGridMaxRadius, foeGridMaxReach, queryFoeBox, syncFoeGrid,
+} from '../world/foeGrid';
+
+const _nearFoes: Enemy[] = [];
 
 const coreGeo = shapes.sphere(1, 12, 8);
 const matCache = new Map<string, Material>();
@@ -271,11 +276,20 @@ export class Projectile {
   /** The foe other than its shooter this frame's step from (`px`, `pz`) met, under its top (a hostile shot's). */
   private foeMet(px: number, pz: number): Enemy | null {
     if (!foesFire()) return null;
-    for (const e of G.enemies) {
+    const pad = this.radius + foeGridMaxRadius();
+    const minX = (px < this.pos.x ? px : this.pos.x) - pad;
+    const maxX = (px > this.pos.x ? px : this.pos.x) + pad;
+    const minZ = (pz < this.pos.z ? pz : this.pos.z) - pad;
+    const maxZ = (pz > this.pos.z ? pz : this.pos.z) + pad;
+    const count = queryFoeBox(minX, minZ, maxX, maxZ, _nearFoes);
+    let met: Enemy | null = null;
+    for (let i = 0; i < count; i++) {
+      const e = _nearFoes[i];
       if (e === this.shooter || !e.alive || e.spawning || e.tossed || e.buried || e.standIn || this.pos.y > e.height) continue;
-      if (this.distanceSq(e.pos.x, e.pos.z, px, pz) < (e.radius + this.radius) ** 2) return e;
+      if (this.distanceSq(e.pos.x, e.pos.z, px, pz) < (e.radius + this.radius) ** 2) { met = e; break; }
     }
-    return null;
+    _nearFoes.length = 0;
+    return met;
   }
 
   /**
@@ -304,30 +318,50 @@ export class Projectile {
   /** The foes that see it coming within `SEEN_AHEAD` of its flight, each judged once (`evades`): one that blinks out
    *  of its way is passed by, and one that ducks is struck only where its drawn body is left over the ground. */
   private foresee(by: Player): void {
+    if (!foeGridHasEvaders()) return;
     const speed = Math.hypot(this.vel.x, this.vel.z);
     if (speed < 1e-3) return;
     const x = this.pos.x, z = this.pos.z, dx = this.vel.x * SEEN_AHEAD, dz = this.vel.z * SEEN_AHEAD;
-    for (const e of G.enemies) {
+    const pad = this.radius + foeGridMaxReach();
+    const minX = x + (dx < 0 ? dx : 0) - pad;
+    const maxX = x + (dx > 0 ? dx : 0) + pad;
+    const minZ = z + (dz < 0 ? dz : 0) - pad;
+    const maxZ = z + (dz > 0 ? dz : 0) + pad;
+    const count = queryFoeBox(minX, minZ, maxX, maxZ, _nearFoes);
+    let blinked = false;
+    for (let i = 0; i < count; i++) {
+      const e = _nearFoes[i];
       if (!e.def.evade || this.ignore.has(e) || this.judged.has(e)) continue;
       if (entry(x, z, dx, dz, e.pos.x, e.pos.z, Math.max(e.radius, e.reach.out) + this.radius) < 0) continue;
       this.judged.add(e);
       const way = { x: this.vel.x / speed, z: this.vel.z / speed };
       const threat: Threat = { kind: 'shot', x, z, way, half: this.radius };
       if (!evades(e, by, threat) || e.def.evade.how !== 'blink') continue;
+      blinked = true;
       // (blinked out of the cast's way: every shot of it passes it by, a volley's other arrows too)
       for (const shot of G.projectiles) if (shot.judged === this.judged) shot.ignore.add(e);
     }
+    _nearFoes.length = 0;
+    if (blinked) syncFoeGrid(G.enemies);
   }
 
   /** The foes this frame's step from `from` strikes, struck: the first alone (true: it's gone), or going on through
    *  them each, in the order the step meets them. */
   private strikeFoes(from: Vec3): boolean {
     _hits.length = 0; _along.length = 0; _heads.length = 0;
-    for (const e of G.enemies) {
+    const pad = this.radius + this.point + foeGridMaxReach();
+    const minX = (from.x < this.pos.x ? from.x : this.pos.x) - pad;
+    const maxX = (from.x > this.pos.x ? from.x : this.pos.x) + pad;
+    const minZ = (from.z < this.pos.z ? from.z : this.pos.z) - pad;
+    const maxZ = (from.z > this.pos.z ? from.z : this.pos.z) + pad;
+    const count = queryFoeBox(minX, minZ, maxX, maxZ, _nearFoes);
+    for (let i = 0; i < count; i++) {
+      const e = _nearFoes[i];
       if (!e.alive || e.invulnerable || this.ignore.has(e) || !e.struckBy(this.by)) continue;
       const t = this.strikes(e, from);
       if (t >= 0) { _hits.push(e); _along.push(t); _heads.push(_struck.head); }
     }
+    _nearFoes.length = 0;
     if (!_hits.length) return false;
     _order.length = 0;
     for (let i = 0; i < _hits.length; i++) _order.push(i);
@@ -380,12 +414,15 @@ export class Projectile {
   findTarget(): Enemy | null {
     let best: Enemy | null = null, bd = 49;
     const fwd = this.vel;
-    for (const e of G.enemies) {
+    const count = queryFoeBox(this.pos.x - 7, this.pos.z - 7, this.pos.x + 7, this.pos.z + 7, _nearFoes);
+    for (let i = 0; i < count; i++) {
+      const e = _nearFoes[i];
       if (!e.alive || e.ally || this.ignore.has(e)) continue;
       const dx = e.pos.x - this.pos.x, dz = e.pos.z - this.pos.z;
       const d = dx * dx + dz * dz;
       if (d < bd && dx * fwd.x + dz * fwd.z > 0) { bd = d; best = e; }
     }
+    _nearFoes.length = 0;
     return best;
   }
 
@@ -426,6 +463,18 @@ export function spawnProjectile(opts: ProjectileOpts): Projectile {
 
 export function updateProjectiles(dt: number): void {
   const list = G.projectiles;
+  if (!list.length) return;
+  if (G.enemies.length) {
+    beginFoeGridBatch(G.enemies);
+    try {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (!list[i].update(dt)) list.splice(i, 1);
+      }
+    } finally {
+      endFoeGridBatch();
+    }
+    return;
+  }
   for (let i = list.length - 1; i >= 0; i--) {
     if (!list[i].update(dt)) list.splice(i, 1);
   }
