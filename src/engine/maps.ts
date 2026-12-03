@@ -45,6 +45,11 @@ export class Maps {
     return id ? `${id}.${this.givenAt.get(id) ?? 0}` : '0';
   }
 
+  /** Numeric generation for map `id` (0 when `id === 0` or `!TUNE.mapsAsHanded`), for zero-alloc map equality checks. */
+  handedGen(id: number): number {
+    return id && TUNE.mapsAsHanded ? (this.givenAt.get(id) ?? 0) : 0;
+  }
+
   /** What's kept of the maps handed over forgotten: the next frame hands each over again. */
   forget(): void {
     this.textures = new WeakMap();

@@ -3,7 +3,7 @@
 // the basin floor's web of light; what it mirrors of the sky by the hour, and how the lights round it see it
 // (`waterLooks`: rougher, a share of their highlights; its glints' most is the material's `litMost`). The falling
 // water mirrors the sky by the hour alone (`fallingLook`).
-import { rustShader, type RustLook, type RustShader } from '../custom';
+import { movedByNumbers, rustShader, type RustLook, type RustShader } from '../custom';
 
 const WATER: RustShader = rustShader({
   name: 'fountain-water',
@@ -14,7 +14,7 @@ fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {
 }
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
-  let t = m.c[0].x;
+  let t = g.cam_pos.w;
   let ripple = in.c0.xy;
   let away = length(ripple) + 1e-4;
   let rings = cos(away * 11.0 - t * 4.0) * 0.16 * exp(away * -0.35);
@@ -56,7 +56,7 @@ fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {
 }
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
-  var t = m.c[0].x;
+  var t = g.cam_pos.w;
   var p = in.c0.xy * 2.6;
   var web = 0.0;
   for (var k = 0; k < 2; k++) {
@@ -75,21 +75,24 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
 /** How the lights round the water see it. */
 interface Lit { rough: number; shine: number }
 
-/** A pool's water, on the game's clock (`{ value }`), mirroring `sky` of the sky, lit as `lit` says. */
-export const waterLook = (time: { value: number }, sky: { value: number }, lit: Lit): RustLook => ({
+/** A pool's water, on the engine's frame time (`g.cam_pos.w`), mirroring `sky` of the sky, lit as `lit` says. */
+export const waterLook = (_time: { value: number }, sky: { value: number }, lit: Lit): RustLook => movedByNumbers({
   shader: WATER,
-  numbers(out) { out[0] = time.value; out[1] = sky.value; out[2] = lit.rough; out[3] = lit.shine; },
+  numbersUsed: 4,
+  numbers(out) { out[1] = sky.value; out[2] = lit.rough; out[3] = lit.shine; },
 });
 
 /** The falling water and its foam, mirroring `sky` of the sky. */
-export const fallingLook = (sky: { value: number }): RustLook => ({
+export const fallingLook = (sky: { value: number }): RustLook => movedByNumbers({
   shader: FALLING,
+  numbersUsed: 1,
   numbers(out) { out[0] = sky.value; },
 });
 
-/** The basin's floor under the water: its web of light on `time`, by how much of the sky's light there is. */
-export const causticsLook = (time: { value: number }, light: { value: number }): RustLook => ({
+/** The basin's floor under the water: its web of light on `g.cam_pos.w`, by how much of the sky's light there is. */
+export const causticsLook = (_time: { value: number }, light: { value: number }): RustLook => movedByNumbers({
   shader: CAUSTICS,
   casts: true,
-  numbers(out) { out[0] = time.value; out[1] = light.value; },
+  numbersUsed: 2,
+  numbers(out) { out[1] = light.value; },
 });

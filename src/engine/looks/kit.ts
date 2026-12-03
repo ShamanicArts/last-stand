@@ -198,7 +198,7 @@ function kitLook(kit: KitLooks, material: LitMaterial): RustLook {
       // (its opacity, flags and colours by its version alone: each moves it as it changes)
       now[0] = material.version;
       now[1] = 0;
-      now[2] = itemGlowUniforms.loop.value.w;
+      now[2] = itemGlowUniforms.version;
       const sway = fur();
       now[3] = sway ? sway.time.value : 0;
       if (sway) sway.lag.value.toArray(now, 4);

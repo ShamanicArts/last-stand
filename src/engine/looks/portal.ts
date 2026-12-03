@@ -1,7 +1,7 @@
 // The gates' portals under the Rust engine: `world/portalNodes.ts`'s membrane and the light it spills over the
 // floor, their WGSL as it is there. (The membrane fades as the gate round it dissolves: `RustLook.fades`, set where the look is.)
 import type { PortalUniforms } from '../../world/portalNodes';
-import { rustShader, type RustLook, type RustShader } from '../custom';
+import { movedByNumbers, rustShader, type RustLook, type RustShader } from '../custom';
 
 const NOISE = /* wgsl */ `
 fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {}
@@ -62,7 +62,7 @@ fn portal_membrane(uv: vec2f, time: f32, power: f32, arch: f32, a: vec3f, b: vec
 }
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
-  (*s).base = portal_membrane(in.uv, m.c[0].x, m.c[0].y, m.c[0].z, m.c[1].rgb, m.c[2].rgb, m.c[3].rgb);
+  (*s).base = portal_membrane(in.uv, g.cam_pos.w, m.c[0].y, m.c[0].z, m.c[1].rgb, m.c[2].rgb, m.c[3].rgb);
   return true;
 }
 `,
@@ -73,7 +73,7 @@ const SPILL: RustShader = rustShader({
   hooks: NOISE + /* wgsl */ `
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   let uv = in.uv;
-  let time = m.c[0].x;
+  let time = g.cam_pos.w;
   let p = vec2f((uv.x - 0.5) * 1.6, uv.y);
   let glow = exp(-dot(p, p) * 3.5) * (0.75 + 0.5 * portal_value(vec2f(uv.x * 5.0, uv.y * 3.0 - time * 0.8)));
   (*s).base = vec4f(mix(m.c[2].rgb, m.c[3].rgb, 0.3) * glow * m.c[0].y * 0.55, 1.0);
@@ -84,15 +84,19 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
 
 function numbers(uniforms: PortalUniforms): RustLook['numbers'] {
   return (out) => {
-    out[0] = uniforms.uTime.value; out[1] = uniforms.uPower.value; out[2] = uniforms.uArch.value;
+    out[1] = uniforms.uPower.value; out[2] = uniforms.uArch.value;
     uniforms.uA.value.toArray(out, 4);
     uniforms.uB.value.toArray(out, 8);
     uniforms.uCore.value.toArray(out, 12);
   };
 }
 
-/** The membrane's look, from the portal's uniforms as `world/props.ts` keeps them. */
-export const membraneLook = (uniforms: PortalUniforms): RustLook => ({ shader: MEMBRANE, numbers: numbers(uniforms) });
+/** The membrane's look, from the portal's uniforms as `world/props.ts` keeps them (clock from GPU `g.cam_pos.w`). */
+export const membraneLook = (uniforms: PortalUniforms): RustLook => movedByNumbers({
+  shader: MEMBRANE, numbersUsed: 16, numbers: numbers(uniforms),
+});
 
 /** The light it spills over the floor. */
-export const spillLook = (uniforms: PortalUniforms): RustLook => ({ shader: SPILL, numbers: numbers(uniforms) });
+export const spillLook = (uniforms: PortalUniforms): RustLook => movedByNumbers({
+  shader: SPILL, numbersUsed: 16, numbers: numbers(uniforms),
+});

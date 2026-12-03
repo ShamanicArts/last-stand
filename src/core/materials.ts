@@ -3,7 +3,7 @@
 // with a single write each frame.
 import {
   AdditiveBlending, Color, ColorRepresentation, DoubleSide, LitMaterial, LitParameters, Material, UnlitMaterial, Vec3,
-  Vec4,
+  Vec4, noteChanged,
 } from '../engine/api/index.ts';
 import { tunable } from './tuning';
 import { readCookie, writeCookie } from './cookies';
@@ -54,7 +54,8 @@ const AURA_SHAPE = { value: new Vec4() };
 const AURA_LOOP = { value: new Vec4() };
 const AURA_CLOCK = { value: 0 };
 /** what the engine's kit look reads them by (engine/looks/kit.ts) */
-export const itemGlowUniforms = { shape: AURA_SHAPE, loop: AURA_LOOP, clock: AURA_CLOCK };
+export const itemGlowUniforms = { shape: AURA_SHAPE, loop: AURA_LOOP, clock: AURA_CLOCK, version: 0 };
+let lastGlowCycle = -1;
 
 /** A loop's cells rounded to an even count: the noise wraps where the cycle does only in whole cells, and the slow
  *  field that warps it runs at half the scale (`turns` 3 left it 1.5 cells, and it jumped as each cycle began). */
@@ -88,11 +89,24 @@ export function setGearGlowByLevel(on: boolean): void {
   gearGlowByLevel = on;
 }
 
-/** The glow's clock moved to the game's (`G.time`, s), and its shape read, once a frame. */
+/** The glow's clock moved to the game's (`G.time`, s), and its shape read, once a frame. Notifies `UseWatch` via
+ *  `noteChanged(itemGlowUniforms)` only when the shape or strength actually changes (e.g. toggling Gear Glow in
+ *  Settings), so glowing worn kit materials need zero per-frame polling (their shader reads GPU `g.cam_pos.w`). */
 export function tickItemGlow(time: number): void {
   const { strength, face, across, up, centre, width, rise, turns, cycle } = ITEM_GLOW;
-  AURA_SHAPE.value.set(across, up, centre, width);
-  AURA_LOOP.value.set(wholeAtHalf(rise), wholeAtHalf(turns), face, gearGlow() ? strength : 0);
+  const rx = wholeAtHalf(rise), ry = wholeAtHalf(turns), rw = gearGlow() ? strength : 0;
+  const sh = AURA_SHAPE.value, lp = AURA_LOOP.value;
+  if (
+    sh.x !== across || sh.y !== up || sh.z !== centre || sh.w !== width
+    || lp.x !== rx || lp.y !== ry || lp.z !== face || lp.w !== rw
+    || lastGlowCycle !== cycle
+  ) {
+    sh.set(across, up, centre, width);
+    lp.set(rx, ry, face, rw);
+    lastGlowCycle = cycle;
+    itemGlowUniforms.version++;
+    noteChanged(itemGlowUniforms);
+  }
   AURA_CLOCK.value = (((time % cycle) + cycle) % cycle) / cycle;
 }
 
