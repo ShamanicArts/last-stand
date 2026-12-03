@@ -8,7 +8,7 @@
 import { Attribute, Geometry, InstancedMesh, Material, Mesh, Node } from '../../engine/api/index.ts';
 import { G } from '../../state';
 import {
-  coarseFoeIndex, coarseIndex, detailSettled, farFoeIndex, farIndex, shadowDetailVersion, shadowsWhole, tickDetail,
+  coarseFoeIndex, coarseIndex, detailPending, detailSettled, farFoeIndex, farIndex, shadowDetailVersion, shadowsWhole, tickDetail,
 } from './shadowDetail';
 
 /** how far from the camera he goes coarse, and how near he comes back whole (m): apart, so he never flips on a line.
@@ -323,12 +323,15 @@ export function farDetail(root: Node | readonly Mesh[], foe = false): FarDetail 
     get meshes() { return pairs.length; },
     update(distance) {
       // (the Rust engine draws each part on its own: fewer triangles from afar)
-      // (a frame's turn at the geometries still to be simplified, his and his shadow's)
-      tickDetail();
-      if (found !== shadowDetailVersion() && (!settled || wasWhole !== shadowsWhole())) find();
+      // (only tick simplifier or upload queues when work is actually pending: avoids 300+ DOM/budget checks per frame)
+      if (detailPending()) tickDetail();
+      const ver = shadowDetailVersion();
+      if (found !== ver && (!settled || wasWhole !== shadowsWhole())) find();
       const coarse = farDetailOn.on && distance > (far ? FAR.back : FAR.out);
+      const needsHandOver = waiting.length > 0 || castersWaiting.length > 0
+        || (castersBuilding.size > 0 && castersBuildingVersion !== ver);
       // (those handed over this frame go coarse with the rest)
-      if (handOver() && coarse) show(true);
+      if (needsHandOver && handOver() && coarse) show(true);
       else if (coarse !== far) show(coarse);
     },
     dispose() {

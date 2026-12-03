@@ -12,6 +12,9 @@ import type { AnimState, Model } from '../../types';
 import { particles, col } from '../../fx/particles';
 import { foePose, glowLook, jointsByName } from './pose';
 import * as script from './pose/humanoid';
+import { mulberry } from '../../util';
+
+let wispSeed = 101;
 
 const V = (x: number, y: number, z: number) => new Vec3(x, y, z);
 
@@ -193,6 +196,7 @@ export function buildWitch(): Model {
     wisps(st);
   }
 
+  const wispRng = mulberry(wispSeed++);
   /** wisps trailing from the hem */
   function wisps(st: AnimState): void {
     acc += st.dt;
@@ -201,7 +205,7 @@ export function buildWitch(): Model {
       syncCrowdUnder(root);
       skirt.getWorldPosition(wp);
       particles.glow.spawn({
-        x: wp.x + (Math.random() - 0.5) * 0.5, y: wp.y - 0.7, z: wp.z + (Math.random() - 0.5) * 0.5,
+        x: wp.x + (wispRng() - 0.5) * 0.5, y: wp.y - 0.7, z: wp.z + (wispRng() - 0.5) * 0.5,
         vy: -0.2, life: 0.8, size: 0.28, sizeEnd: 0.05, color: col(0x8030ff, 1.2), colorEnd: col(0x200040, 0.3), alpha: 0.7,
       });
     }

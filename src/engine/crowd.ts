@@ -15,6 +15,8 @@ const LEGS_ON = 2;
 const LOCAL = 10;
 /** euler orders as the engine numbers them (`Order::from_index`) */
 const ORDERS = ['XYZ', 'YXZ', 'ZXY', 'ZYX', 'YZX', 'XZY'];
+/** Reused 16-double scratch buffer for `CrowdBody.setOff` matrix uploads. */
+const scratchMatrix64 = new Float64Array(16);
 
 /** What a body is made of as it joins the crowd. */
 export interface CrowdBodyOf {
@@ -41,6 +43,8 @@ export class CrowdBody {
   private dropped = false;
   /** True after `Crowd.pose()` updates this body in WASM until JS pulls its joint locals via `sync()`. */
   stale = false;
+  /** Cached `crowd_cadence` value (constant per body after join; avoids a JS->WASM call per foe per frame). */
+  private cachedCadence: number | null = null;
 
   constructor(private readonly crowd: Crowd, readonly id: number, readonly nodes: readonly Node[]) {}
 
@@ -77,12 +81,16 @@ export class CrowdBody {
     if (this.dropped || !this.crowd.engine.crowd_may_set_off(this.id)) return phase;
     const root = this.nodes[0];
     root.updateWorldMatrix(true, false);
-    return this.crowd.engine.crowd_set_off(this.id, phase, new Float64Array(root.matrixWorld.elements));
+    const e = root.matrixWorld.elements;
+    for (let i = 0; i < 16; i++) scratchMatrix64[i] = e[i];
+    return this.crowd.engine.crowd_set_off(this.id, phase, scratchMatrix64);
   }
 
   /** how fast its legs step against its cycle */
   get cadence(): number {
-    return this.dropped ? 1 : this.crowd.engine.crowd_cadence(this.id);
+    if (this.dropped) return 1;
+    if (this.cachedCadence === null) this.cachedCadence = this.crowd.engine.crowd_cadence(this.id);
+    return this.cachedCadence;
   }
 
   /** Pull the engine's latest posed joint transforms into this body's JS nodes on demand. */

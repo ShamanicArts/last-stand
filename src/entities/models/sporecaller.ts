@@ -16,6 +16,8 @@ import type { AnimState, Model } from '../../types';
 import { particles, col } from '../../fx/particles';
 import { mulberry } from '../../util';
 
+let sporeSeed = 202;
+
 const V = (x: number, y: number, z: number) => new Vec3(x, y, z);
 const CAP_R = 0.34, CAP_H = 0.22;
 /** height of the cap's dome at radius `r` */
@@ -205,6 +207,7 @@ export function buildSporecaller(): Model {
     sporesFall(st);
   }
 
+  const sporeRng = mulberry(sporeSeed++);
   /** spores drift down from under the cap */
   function sporesFall(st: AnimState): void {
     acc += st.dt;
@@ -213,7 +216,7 @@ export function buildSporecaller(): Model {
       syncCrowdUnder(root);
       j.head.getWorldPosition(wp);
       particles.glow.spawn({
-        x: wp.x + (Math.random() - 0.5) * 0.6, y: wp.y + 0.05, z: wp.z + (Math.random() - 0.5) * 0.6,
+        x: wp.x + (sporeRng() - 0.5) * 0.6, y: wp.y + 0.05, z: wp.z + (sporeRng() - 0.5) * 0.6,
         vy: -0.25, life: 1.2, size: 0.08, sizeEnd: 0.02, color: col(0xc8ff60, 1.2), colorEnd: col(0x204010, 0.3), alpha: 0.8,
       });
     }
