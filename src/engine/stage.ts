@@ -10,6 +10,7 @@ import { Light, Mesh, Node, Points, Sprite, Line, World, NONE, type StageLink } 
 import { Mat4, Quat, Vec3 } from './api/index.ts';
 import type { Draws } from './draws';
 import type { Crowd } from './crowd';
+import { markBodyShadowsDirty } from '../entities/models/bodyAsOne';
 
 /** a node's numbers: its place, its turn, its size */
 const LOCAL = 10;
@@ -131,7 +132,10 @@ export class Stage implements StageLink {
     this.moves.push(node);
   }
 
-  shown(node: Node): void { this.moved(node); }
+  shown(node: Node): void {
+    if (node.userData.shadowMember) markBodyShadowsDirty();
+    this.moved(node);
+  }
 
   entered(node: Node): void {
     const parent = node.parent;
@@ -155,6 +159,7 @@ export class Stage implements StageLink {
   }
 
   redraw(node: Node): void {
+    if (node.userData.shadowMember) markBodyShadowsDirty();
     if (node.engineId !== NONE) this.draws.redraw(node);
   }
 

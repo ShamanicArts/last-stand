@@ -3,7 +3,7 @@
 // of a head with a heavy brow, knot-hole eyes, a hollow maw and a beard of moss and hanging roots; branch
 // antlers and shoulders in leaf, shelf fungi on its flank, hands of root fingers. The Thornheart carries
 // a glowing heart in a cage of roots, a crown of branches in glowing blossom and a ring of orbiting thorns.
-import { DoubleSide, Geometry, LitMaterial, Mesh, Node, Vec2, Vec3 } from '../../engine/api/index.ts';
+import { DoubleSide, Geometry, LitMaterial, Node, Vec2, Vec3 } from '../../engine/api/index.ts';
 import * as shapes from '../../engine/api/shapes/index.ts';
 import { createKit } from '../../core/materials';
 import { bark, grunge, pbrMaterialMaps, veins } from '../../core/textures';
@@ -227,14 +227,13 @@ export function buildTreant(variant: Variant = 'barkhulk'): Model {
   // --- the Thornheart: a heart in a cage of roots, a crown of branches in glowing blossom, a ring of thorns
   const orbiters: Node[] = [];
   let orbitRing: Node | null = null;
-  let heart: Mesh | null = null;
+  let heart: Node | null = null;
   let heartMat: LitMaterial | null = null;
   if (C.heart) {
     const hm = heartMat = kit.glow(C.heart, 3.5 * C.glow);
-    heart = new Mesh(shapes.icosahedron(0.1, 2), hm);
-    heart.castShadow = false;
-    heart.position.set(0, 0.2, 0.3);
-    j.chest.add(heart);
+    S.glow(hm);
+    heart = joint(j.chest, 0, 0.2, 0.3);
+    S.add(shapes.icosahedron(0.1, 2), hm, heart);
     S.add(shapes.sphere(1, 14, 10), dark, j.chest, [0, 0.2, 0.24], [0, 0, 0], [0.14, 0.16, 0.08]);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);

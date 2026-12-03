@@ -1579,8 +1579,8 @@ export function* mageSteps(look: HeadSpec = headFor('mage')): ModelSteps {
     ringA.rotation.set(t * 1.7, t * 1.1, 0);
     ringB.rotation.set(-t * 1.3, 0, t * 2.1);
     charged = damp(charged, st.charge || 0, 4, dt);
-    // (the crystal's own material: it draws a copy of `gem`, the item glow's, and `gem` set, it never pulsed)
-    (crystal.material as LitMaterial).emissiveIntensity = GEM_GLOW * (1 + charged * 0.6 + Math.sin(t * 6) * 0.08);
+    // (the crystal's own material: scaled per record via glowScale so it never bumps material.version each frame)
+    (crystal.material as LitMaterial).glowScale = 1 + charged * 0.6 + Math.sin(t * 6) * 0.08;
   }
 
   return {

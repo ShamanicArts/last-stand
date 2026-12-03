@@ -1,7 +1,7 @@
 // Rift Witch: a legless floating caster. Layered tattered robes end in a torn hem that trails void
 // wisps; a deep hood hides everything but a horned bone mask with burning eyes; a ragged mantle of
 // bone charms; bell sleeves and long clawed fingers cradling a void orb bound by turning rune rings.
-import { DoubleSide, Mesh, Node, Vec2, Vec3 } from '../../engine/api/index.ts';
+import { DoubleSide, Node, Vec2, Vec3 } from '../../engine/api/index.ts';
 import * as shapes from '../../engine/api/shapes/index.ts';
 import { createKit } from '../../core/materials';
 import { grunge, pbrMaterialMaps, veins } from '../../core/textures';
@@ -144,9 +144,8 @@ export function buildWitch(): Model {
 
   // --- the orb between the hands: a dark glass shell over a burning core, two rune rings turning
   const orbJ = joint(j.chest, 0, 0.0, 0.38);
-  const orbCore = new Mesh(shapes.sphere(0.08, 16, 12), orbMat);
-  orbCore.castShadow = false;
-  orbJ.add(orbCore);
+  const orbCore = joint(orbJ);
+  S.add(shapes.sphere(0.08, 16, 12), orbMat, orbCore);
   S.add(shapes.sphere(0.1, 20, 16), shell, orbJ);
   S.glow(shell);
   const ringA = joint(orbJ), ringB = joint(orbJ);

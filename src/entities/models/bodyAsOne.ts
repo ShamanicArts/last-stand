@@ -10,8 +10,8 @@
 // none. Its pieces stay where they hang, on a layer no camera draws (`CROWD_LAYER`), for what reads them (an arrow
 // lodged in one, the aim's hulls, the outline). `--tune bodyAsOne.on=0` draws each piece on its own again.
 import {
-  AttachedBindMode, Attribute, Bone, DetachedBindMode, Geometry, Mat3, Mat4, Material, Mesh, Node, Skeleton,
-  SkinnedMesh,
+  AttachedBindMode, Attribute, Bone, DetachedBindMode, Geometry, LitMaterial, Mat3, Mat4, Material, Mesh, Node, Side,
+  Skeleton, SkinnedMesh,
 } from '../../engine/api/index.ts';
 import { G } from '../../state';
 import { CROWD_LAYER } from '../../core/layers';
@@ -19,7 +19,7 @@ import { tunable } from '../../core/tuning';
 import { mulberry } from '../../util';
 import type { Model } from '../../types';
 import { baseOf, castsOf, piecesOf, placeAll, turnAll, type CrowdBody } from './crowd';
-import { farDetail, type FarDetail } from './farDetail';
+import { farDetail, setWholeGeometry, type FarDetail } from './farDetail';
 
 /** whether a creature's body is drawn as one under the engine (1) or piece by piece (0), as its body joins; and
  *  whether its pieces, unseen, are left unplaced from frame to frame (1), placed where they're read
@@ -31,27 +31,33 @@ export const BODY_AS_ONE = tunable('bodyAsOne', { on: 1, unplaced: 1 });
 export const FAR_FOES = tunable('farFoes', { on: 1 });
 
 /** One kind's merge: its joints' inverse bind matrices, of a body's pieces the one hung on each rigid joint and
- *  the one whose material and casting each slot takes, how many pieces a body has, each slot's geometry. */
+ *  the one whose material each scene slot takes, the side of each shadow-only caster slot, how many pieces a body has,
+ *  and each slot's geometry (scene slots first, then unified shadow-only caster slots). */
 interface Kind {
   inverses: Mat4[];
   jointFrom: number[];
+  /** piece index for each scene slot (one per unique material, `castShadow = false`) */
   slotFrom: number[];
+  /** side for each unified `SHADOW_ONLY` caster slot (appended after scene slots) */
+  shadowSides: Side[];
+  /** contiguous vertex ranges `[start, count)` of each member inside each shadow caster geometry */
+  shadowRanges: { start: number; count: number }[][];
+  /** cached indexed geometries per shadow slot and active-member bitmask (sharing the slot's vertex buffers) */
+  shadowMasked: Map<string, Geometry>[];
   pieces: number;
   geometries: Geometry[];
-  /** of a body's pieces, those each slot merged, in the order it laid them */
+  /** of a body's pieces, those each slot merged, in the order it laid them (scene slots, then shadow slots) */
   members: number[][];
   /** how far from its root a body of the kind reaches at its root's scale of 1, in its bind pose */
   reach: number;
 }
 
-/** A body drawn as one: its meshes, a slot each, and the skeleton they share. */
+/** A body drawn as one: its meshes (scene slots, then shadow-only caster slots), and the skeleton they share. */
 interface Drawn {
+  kind: Kind;
   meshes: SkinnedMesh[];
-  /** the representative piece mesh for each merged slot (for syncing `castShadow` without a polymorphic getter) */
-  slotPieces: Mesh[];
-  /** last synced `body.castsShadow` and quality shadow generation */
-  bodyCast: boolean;
-  shadowGen: number;
+  /** unified `SHADOW_ONLY` caster slots, their original pieces, and last applied active-member mask */
+  shadowCasters: { mesh: SkinnedMesh; sIdx: number; pieces: Mesh[]; mask: string }[];
   skeleton: Skeleton;
   /** its pieces left unplaced from frame to frame, none if they're placed */
   unplaced: Mesh[];
@@ -62,6 +68,9 @@ interface Drawn {
   reach: number;
   /** its meshes drawn from fewer triangles from afar: its kind's coarse geometry, shared by every body of it */
   far: FarDetail;
+  /** cached `body.castsShadow` and `shadowGen` from last `syncAsOneShadows` pass */
+  lastCasts: boolean;
+  lastShadowGen: number;
 }
 
 /** Incremented when piece-level shadow casting changes (e.g. quality level change in `core/quality.ts`). */
@@ -77,11 +86,23 @@ export interface AsOne {
 }
 
 /** A piece in its slot: the mesh, and the joint it hangs on (-1: skinned on the skeleton's bones). */
-interface Part {
+export interface Part {
   mesh: Mesh;
   joint: number;
   /** its place among the body's pieces */
   k: number;
+}
+
+/** Shared plain shadow-only materials (by face culling side) for unified caster slots across all merged bodies. */
+const shadowMaterials = new Map<Side, LitMaterial>();
+export function shadowOnlyMaterial(side: Side): LitMaterial {
+  let mat = shadowMaterials.get(side);
+  if (!mat) {
+    mat = new LitMaterial({ colorWrite: false, side });
+    mat.name = `shadow-only-${side}`;
+    shadowMaterials.set(side, mat);
+  }
+  return mat;
 }
 
 const kinds = new Map<string, Kind>();
@@ -139,13 +160,16 @@ function kindOf(model: Model, pieces: Mesh[]): Kind | null {
   const jointFrom: number[] = [];
   const slotFrom: number[] = [];
   const parts: Part[][] = [];
+  const shadowSides: Side[] = [];
+  const shadowParts: Part[][] = [];
   const jointOf = new Map<Node, number>();
-  // (a slot a material and whether its pieces cast: a piece under 7 cm casts none, and merged with those that do,
-  // the foes' shadows were drawn from half again the triangles)
+  // Scene slots group solely by material (shadows are cast by unified SHADOW_ONLY caster slots below, so small
+  // non-casting pieces no longer split scene materials into duplicate slots).
   const slotOf = new Map<string, number>();
+  const shadowSlotOf = new Map<Side, number>();
   pieces.forEach((mesh, k) => {
     const base = baseOf(model, mesh.material as Material)!;
-    const key = `${base.uuid}|${castsOf(mesh)}`;
+    const key = base.uuid;
     let slot = slotOf.get(key);
     if (slot === undefined) {
       slot = slotFrom.push(k) - 1;
@@ -163,70 +187,206 @@ function kindOf(model: Model, pieces: Mesh[]): Kind | null {
         inverses.push(new Mat4().multiplyMatrices(rootInv, parent.matrixWorld).invert());
       }
     }
-    parts[slot].push({ mesh, joint, k });
+    const part: Part = { mesh, joint, k };
+    parts[slot].push(part);
+    if (castsOf(mesh)) {
+      const side = base.side;
+      let sSlot = shadowSlotOf.get(side);
+      if (sSlot === undefined) {
+        sSlot = shadowSides.push(side) - 1;
+        shadowSlotOf.set(side, sSlot);
+        shadowParts.push([]);
+      }
+      shadowParts[sSlot].push(part);
+    }
   });
-  const geometries = parts.map((list, slot) => {
-    const base = baseOf(model, pieces[slotFrom[slot]].material as Material)!;
-    return merged(list, rootInv, base.vertexColors);
-  });
+  const shadowRanges: { start: number; count: number }[][] = [];
+  const shadowMasked: Map<string, Geometry>[] = [];
+  const geometries = [
+    ...parts.map((list, slot) => {
+      const base = baseOf(model, pieces[slotFrom[slot]].material as Material)!;
+      return mergeParts(list, rootInv, base.vertexColors);
+    }),
+    ...shadowParts.map((list) => {
+      const ranges: { start: number; count: number }[] = [];
+      shadowRanges.push(ranges);
+      shadowMasked.push(new Map());
+      return mergeParts(list, rootInv, false, ranges);
+    }),
+  ];
   const reach = Math.max(...geometries.map((geometry) => {
     const bounds = geometry.boundingSphere!;
     return bounds.center.length() + bounds.radius;
   }));
-  const members = parts.map((list) => list.map((part) => part.k));
-  return { inverses, jointFrom, slotFrom, pieces: pieces.length, geometries, members, reach };
+  const members = [
+    ...parts.map((list) => list.map((part) => part.k)),
+    ...shadowParts.map((list) => list.map((part) => part.k)),
+  ];
+  return {
+    inverses, jointFrom, slotFrom, shadowSides, shadowRanges, shadowMasked, pieces: pieces.length, geometries, members,
+    reach,
+  };
+}
+
+/** Next power of two >= `n`, for the vertex-welding hash table. */
+function nextPow2(n: number): number {
+  let size = 256;
+  while (size < n) size *= 2;
+  return size;
 }
 
 /**
- * A slot's pieces merged into one skinned geometry in the kind's bind pose, its vertices in the root's space: a rigid
- * piece put where it hangs at rest and skinned whole to its joint, a skinned piece kept on its bones. Four joints a
- * vertex, as the engine takes them. Shared by every body of the kind, never disposed (`userData.shared`).
+ * A slot's pieces merged into one indexed skinned geometry in the kind's bind pose, its vertices in the root's space:
+ * a rigid piece put where it hangs at rest and skinned whole to its joint, a skinned piece kept on its bones.
+ * Coincident vertices with matching attributes are welded so Bulwark skins ~3-4x fewer vertices and `meshoptimizer`
+ * can collapse shared edges cleanly. Shared by every body of the kind, never disposed (`userData.shared`).
  */
-function merged(list: Part[], rootInv: Mat4, colours: boolean): Geometry {
-  const flat = list.map(({ mesh }) => (mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry));
-  const count = flat.reduce((sum, geometry) => sum + geometry.attributes.position.count, 0);
-  const colourSize = colours ? flat[0].attributes.color.itemSize : 0;
-  const position = new Float32Array(count * 3);
-  const normal = new Float32Array(count * 3);
-  const uv = new Float32Array(count * 2);
-  const colour = new Float32Array(count * colourSize);
-  const skinIndex = new Uint16Array(count * 4);
-  const skinWeight = new Float32Array(count * 4);
-  let at = 0;
-  list.forEach(({ mesh, joint }, n) => {
-    const geometry = flat[n];
+export function mergeParts(
+  list: Part[], rootInv: Mat4, colours: boolean, ranges?: { start: number; count: number }[],
+): Geometry {
+  let rawVerts = 0;
+  let totalIndices = 0;
+  let colourSize = 0;
+  for (let n = 0; n < list.length; n++) {
+    const g = list[n].mesh.geometry;
+    const vCount = g.attributes.position.count;
+    rawVerts += vCount;
+    totalIndices += g.index ? g.index.count : vCount;
+    if (colours && !colourSize && g.attributes.color) colourSize = g.attributes.color.itemSize;
+  }
+
+  const keepUv = !ranges;
+  const position = new Float32Array(rawVerts * 3);
+  const normal = new Float32Array(rawVerts * 3);
+  const uv = new Float32Array(rawVerts * 2);
+  const colour = new Float32Array(rawVerts * colourSize);
+  const skinIndex = new Uint16Array(rawVerts * 4);
+  const skinWeight = new Float32Array(rawVerts * 4);
+  const indices = new Uint32Array(totalIndices);
+
+  const tableSize = nextPow2(rawVerts * 2);
+  const tableMask = tableSize - 1;
+  const bucketHead = new Int32Array(tableSize).fill(-1);
+  const bucketNext = new Int32Array(rawVerts);
+
+  let scratchPos = new Float32Array(0);
+  let scratchNorm = new Float32Array(0);
+  let unique = 0;
+  let iAt = 0;
+
+  for (let n = 0; n < list.length; n++) {
+    const { mesh, joint } = list[n];
+    const g = mesh.geometry;
+    const vCount = g.attributes.position.count;
+    const gIdx = g.index;
+    const iCount = gIdx ? gIdx.count : vCount;
+    const iStart = iAt;
+    if (ranges) ranges.push({ start: iStart, count: iCount });
+    if (vCount === 0 || iCount === 0) continue;
+
+    if (scratchPos.length < vCount * 3) {
+      scratchPos = new Float32Array(vCount * 3);
+      scratchNorm = new Float32Array(vCount * 3);
+    }
+
     const skin = joint < 0 ? mesh as SkinnedMesh : null;
     const place = skin ? scratchPlace.copy(skin.bindMatrix) : scratchPlace.multiplyMatrices(rootInv, mesh.matrixWorld);
     scratchNormalMatrix.getNormalMatrix(place);
-    placeAll(geometry.attributes.position, place, position, at);
-    turnAll(geometry.attributes.normal, scratchNormalMatrix, normal, at);
-    const uvs = geometry.attributes.uv;
-    for (let i = 0; i < geometry.attributes.position.count; i++, at++) {
-      if (uvs) {
-        uv[at * 2] = uvs.getX(i);
-        uv[at * 2 + 1] = uvs.getY(i);
+    placeAll(g.attributes.position, place, scratchPos, 0);
+    turnAll(g.attributes.normal, scratchNormalMatrix, scratchNorm, 0);
+
+    const uvs = keepUv ? g.attributes.uv : undefined;
+    const cols = colourSize ? g.attributes.color : undefined;
+    const sIdxAttr = skin ? g.attributes.skinIndex : undefined;
+    const sWtAttr = skin ? g.attributes.skinWeight : undefined;
+
+    const remap = new Uint32Array(vCount);
+    for (let i = 0; i < vCount; i++) {
+      const px = scratchPos[i * 3], py = scratchPos[i * 3 + 1], pz = scratchPos[i * 3 + 2];
+      const nx = scratchNorm[i * 3], ny = scratchNorm[i * 3 + 1], nz = scratchNorm[i * 3 + 2];
+      const u = uvs ? uvs.getX(i) : 0;
+      const v = uvs ? uvs.getY(i) : 0;
+      const si0 = sIdxAttr ? sIdxAttr.getComponent(i, 0) : joint;
+      const si1 = sIdxAttr ? sIdxAttr.getComponent(i, 1) : 0;
+      const si2 = sIdxAttr ? sIdxAttr.getComponent(i, 2) : 0;
+      const si3 = sIdxAttr ? sIdxAttr.getComponent(i, 3) : 0;
+      const sw0 = sWtAttr ? sWtAttr.getComponent(i, 0) : 1;
+      const sw1 = sWtAttr ? sWtAttr.getComponent(i, 1) : 0;
+      const sw2 = sWtAttr ? sWtAttr.getComponent(i, 2) : 0;
+      const sw3 = sWtAttr ? sWtAttr.getComponent(i, 3) : 0;
+
+      const qx = Math.round(px * 1e4);
+      const qy = Math.round(py * 1e4);
+      const qz = Math.round(pz * 1e4);
+      const h = (Math.imul(qx, 73856093) ^ Math.imul(qy, 19349663) ^ Math.imul(qz, 83492791)) & tableMask;
+
+      let match = -1;
+      for (let cand = bucketHead[h]; cand !== -1; cand = bucketNext[cand]) {
+        const c3 = cand * 3;
+        if (Math.abs(position[c3] - px) > 1e-4 || Math.abs(position[c3 + 1] - py) > 1e-4
+          || Math.abs(position[c3 + 2] - pz) > 1e-4) continue;
+        if (Math.abs(normal[c3] - nx) > 1e-3 || Math.abs(normal[c3 + 1] - ny) > 1e-3
+          || Math.abs(normal[c3 + 2] - nz) > 1e-3) continue;
+        if (keepUv && (Math.abs(uv[cand * 2] - u) > 1e-4 || Math.abs(uv[cand * 2 + 1] - v) > 1e-4)) continue;
+        const c4 = cand * 4;
+        if (skinIndex[c4] !== si0 || skinIndex[c4 + 1] !== si1 || skinIndex[c4 + 2] !== si2
+          || skinIndex[c4 + 3] !== si3) continue;
+        if (Math.abs(skinWeight[c4] - sw0) > 1e-3 || Math.abs(skinWeight[c4 + 1] - sw1) > 1e-3
+          || Math.abs(skinWeight[c4 + 2] - sw2) > 1e-3 || Math.abs(skinWeight[c4 + 3] - sw3) > 1e-3) continue;
+        if (colourSize && cols) {
+          let colMatch = true;
+          const cc = cand * colourSize;
+          for (let c = 0; c < colourSize; c++) {
+            if (Math.abs(colour[cc + c] - cols.getComponent(i, c)) > 1e-3) { colMatch = false; break; }
+          }
+          if (!colMatch) continue;
+        }
+        match = cand;
+        break;
       }
-      for (let c = 0; c < colourSize; c++) colour[at * colourSize + c] = geometry.attributes.color.getComponent(i, c);
-      for (let j = 0; j < 4; j++) {
-        skinIndex[at * 4 + j] = skin ? geometry.attributes.skinIndex.getComponent(i, j) : j === 0 ? joint : 0;
-        skinWeight[at * 4 + j] = skin ? geometry.attributes.skinWeight.getComponent(i, j) : j === 0 ? 1 : 0;
+
+      if (match >= 0) {
+        remap[i] = match;
+      } else {
+        const idx = unique++;
+        const o3 = idx * 3;
+        position[o3] = px; position[o3 + 1] = py; position[o3 + 2] = pz;
+        normal[o3] = nx; normal[o3 + 1] = ny; normal[o3 + 2] = nz;
+        if (keepUv) { uv[idx * 2] = u; uv[idx * 2 + 1] = v; }
+        if (colourSize && cols) {
+          const oc = idx * colourSize;
+          for (let c = 0; c < colourSize; c++) colour[oc + c] = cols.getComponent(i, c);
+        }
+        const o4 = idx * 4;
+        skinIndex[o4] = si0; skinIndex[o4 + 1] = si1; skinIndex[o4 + 2] = si2; skinIndex[o4 + 3] = si3;
+        skinWeight[o4] = sw0; skinWeight[o4 + 1] = sw1; skinWeight[o4 + 2] = sw2; skinWeight[o4 + 3] = sw3;
+        bucketNext[idx] = bucketHead[h];
+        bucketHead[h] = idx;
+        remap[i] = idx;
       }
     }
-    if (geometry !== mesh.geometry) geometry.dispose();
-  });
+
+    if (gIdx) {
+      for (let i = 0; i < iCount; i++) indices[iAt++] = remap[gIdx.getX(i)];
+    } else {
+      for (let i = 0; i < iCount; i++) indices[iAt++] = remap[i];
+    }
+  }
+
   const out = new Geometry();
-  out.setAttribute('position', new Attribute(position, 3));
-  out.setAttribute('normal', new Attribute(normal, 3));
-  out.setAttribute('uv', new Attribute(uv, 2));
-  if (colourSize) out.setAttribute('color', new Attribute(colour, colourSize));
-  out.setAttribute('skinIndex', new Attribute(skinIndex, 4));
-  out.setAttribute('skinWeight', new Attribute(skinWeight, 4));
+  out.setAttribute('position', new Attribute(position.slice(0, unique * 3), 3));
+  out.setAttribute('normal', new Attribute(normal.slice(0, unique * 3), 3));
+  out.setAttribute('uv', new Attribute(uv.slice(0, unique * 2), 2));
+  if (colourSize) out.setAttribute('color', new Attribute(colour.slice(0, unique * colourSize), colourSize));
+  out.setAttribute('skinIndex', new Attribute(skinIndex.slice(0, unique * 4), 4));
+  out.setAttribute('skinWeight', new Attribute(skinWeight.slice(0, unique * 4), 4));
+  out.setIndex(new Attribute(indices, 1));
   out.computeBoundingSphere();
   out.userData.shared = true;
   return out;
 }
 
-/** `body`'s slot `slot` as a skinned mesh on `skeleton`, in its own material, shown and casting as its body is. */
+/** `body`'s scene slot `slot` as a skinned mesh on `skeleton`, in its own material (shadows handled by caster slots). */
 function slotMesh(kind: Kind, slot: number, body: CrowdBody, pieces: Mesh[], skeleton: Skeleton,
   ): SkinnedMesh {
   const model = body.model;
@@ -248,13 +408,96 @@ function slotMesh(kind: Kind, slot: number, body: CrowdBody, pieces: Mesh[], ske
   mesh.raycast = () => undefined;
   mesh.receiveShadow = true;
   mesh.layers.mask = piece.layers.mask;
-  // (plain Node `castShadow` property: kept in step by `syncAsOneShadows` without deopting `Node.castShadow` via a
-  // custom getter, and updating it notifies the stage's `redraw` automatically)
-  mesh.castShadow = piece.castShadow && body.castsShadow;
+  mesh.castShadow = false;
   // (drawn on its body's root's node, shown as it is and culled there by the body's reach: `engine/draws.ts`)
   mesh.userData.drawnOn = model.root;
   mesh.userData.reach = kind.reach + REACH_SLACK + SHADOW_MARGIN;
   return mesh;
+}
+
+/** Whether `node` and every ancestor up to `root` is visible. */
+function shownUnder(node: Node, root: Node): boolean {
+  for (let p: Node | null = node; p; p = p.parent) {
+    if (!p.visible) return false;
+    if (p === root) return true;
+  }
+  return false;
+}
+
+/** Computes the active-member mask for a shadow bucket: `'0'` (none), `'1'` (all), or a per-piece bitstring. */
+function shadowMaskOf(casts: boolean, pieces: readonly Mesh[], root: Node): string {
+  if (!casts) return '0';
+  let active = 0;
+  for (let i = 0; i < pieces.length; i++) {
+    if (pieces[i].castShadow && shownUnder(pieces[i], root)) active++;
+  }
+  if (active === 0) return '0';
+  if (active === pieces.length) return '1';
+  let mask = '';
+  for (let i = 0; i < pieces.length; i++) {
+    mask += pieces[i].castShadow && shownUnder(pieces[i], root) ? '1' : '0';
+  }
+  return mask;
+}
+
+/** Returns a cached indexed geometry sharing `kind`'s shadow vertex buffers for a mixed active-member bitmask. */
+function maskedShadowGeometry(kind: Kind, sIdx: number, mask: string): Geometry {
+  const cache = kind.shadowMasked[sIdx];
+  const existing = cache.get(mask);
+  if (existing) return existing;
+  const base = kind.geometries[kind.slotFrom.length + sIdx];
+  const ranges = kind.shadowRanges[sIdx];
+  let total = 0;
+  for (let i = 0; i < ranges.length; i++) if (mask.charCodeAt(i) === 49) total += ranges[i].count;
+  const baseIdx = base.index!.array as Uint32Array;
+  const idx = new Uint32Array(total);
+  let at = 0;
+  for (let i = 0; i < ranges.length; i++) {
+    if (mask.charCodeAt(i) !== 49) continue;
+    const { start, count } = ranges[i];
+    for (let k = 0; k < count; k++) idx[at++] = baseIdx[start + k];
+  }
+  const geo = madeAside(() => {
+    const g = new Geometry();
+    for (const name of Object.keys(base.attributes)) g.setAttribute(name, base.attributes[name]);
+    g.setIndex(new Attribute(idx, 1));
+    g.boundingSphere = base.boundingSphere;
+    g.boundingBox = base.boundingBox;
+    g.userData.shared = true;
+    g.userData.fullIndex = base.index;
+    return g;
+  });
+  cache.set(mask, geo);
+  return geo;
+}
+
+/** Unified `SHADOW_ONLY` caster slot for `body`: merges all casting pieces of one face-culling side into a single
+ *  batched shadow draw with a plain `colorWrite: false` material. */
+function shadowSlotMesh(kind: Kind, shadowIdx: number, body: CrowdBody, pieces: Mesh[], skeleton: Skeleton,
+  ): { mesh: SkinnedMesh; sIdx: number; pieces: Mesh[]; mask: string } {
+  const model = body.model;
+  const geoIdx = kind.slotFrom.length + shadowIdx;
+  const memberPieces = kind.members[geoIdx].map((k) => pieces[k]);
+  const mask = shadowMaskOf(body.castsShadow, memberPieces, model.root);
+  const active = mask !== '0';
+  const geo = mask === '1' || mask === '0' ? kind.geometries[geoIdx] : maskedShadowGeometry(kind, shadowIdx, mask);
+  const mesh = new SkinnedMesh(geo, shadowOnlyMaterial(kind.shadowSides[shadowIdx]));
+  mesh.name = `${model.root.userData.crowdKind as string} shadow as one`;
+  mesh.userData.bodyOf = model.root;
+  mesh.matrixAutoUpdate = false;
+  mesh.matrixWorldAutoUpdate = false;
+  mesh.bindMode = DetachedBindMode;
+  mesh.bind(skeleton, IDENTITY);
+  mesh.updateMatrixWorld = () => undefined;
+  mesh.frustumCulled = false;
+  mesh.raycast = () => undefined;
+  mesh.receiveShadow = false;
+  mesh.layers.mask = memberPieces[0].layers.mask;
+  mesh.castShadow = active;
+  mesh.visible = active;
+  mesh.userData.drawnOn = model.root;
+  mesh.userData.reach = kind.reach + REACH_SLACK + SHADOW_MARGIN;
+  return { mesh, sIdx: shadowIdx, pieces: memberPieces, mask };
 }
 
 /**
@@ -278,21 +521,31 @@ export function drawAsOne(body: CrowdBody): boolean {
   const skinned = pieces.find((piece) => (piece as SkinnedMesh).isSkinnedMesh) as SkinnedMesh | undefined;
   const bones = skinned?.skeleton.bones ?? [];
   const joints = [...bones, ...kind.jointFrom.map((k) => pieces[k].parent!)] as Bone[];
-  const { skeleton, meshes } = madeAside(() => {
+  const { skeleton, meshes, shadowCasters } = madeAside(() => {
     const made = new Skeleton(joints, kind.inverses.map((inverse) => inverse.clone()));
-    return { skeleton: made, meshes: kind.slotFrom.map((_, slot) => slotMesh(kind, slot, body, pieces, made)) };
+    const sceneMeshes = kind.slotFrom.map((_, slot) => slotMesh(kind, slot, body, pieces, made));
+    const casters = kind.shadowSides.map((_, sIdx) => shadowSlotMesh(kind, sIdx, body, pieces, made));
+    return { skeleton: made, meshes: [...sceneMeshes, ...casters.map((c) => c.mesh)], shadowCasters: casters };
   });
   const layers = pieces.map((piece) => piece.layers.mask);
   for (const piece of pieces) piece.layers.set(CROWD_LAYER);
+  // Tag shadow members and their ancestors up to `model.root` so direct `.visible`/`.castShadow` changes dirty masks.
+  for (const caster of shadowCasters) {
+    for (const piece of caster.pieces) {
+      for (let p: Node | null = piece; p; p = p.parent) {
+        p.userData.shadowMember = true;
+        if (p === model.root) break;
+      }
+    }
+  }
   holderOf().add(...meshes);
   const unplaced = BODY_AS_ONE.unplaced ? pieces : [];
   for (const piece of unplaced) leaveUnplaced(piece);
   const far = farDetail(meshes, true);
   const reach = kind.reach + REACH_SLACK + SHADOW_MARGIN;
-  const slotFromPieces = kind.slotFrom.map((idx) => pieces[idx]);
   drawn.set(body, {
-    meshes, slotPieces: slotFromPieces, bodyCast: body.castsShadow, shadowGen, skeleton, unplaced, pieces, layers,
-    reach, far,
+    kind, meshes, shadowCasters, skeleton, unplaced, pieces, layers,
+    reach, far, lastCasts: body.castsShadow, lastShadowGen: shadowGen,
   });
   return true;
 }
@@ -353,19 +606,36 @@ export function eachAsOne(visit: (body: CrowdBody, one: AsOne) => void): void {
   for (const [body, one] of drawn) visit(body, one);
 }
 
-/** Syncs `castShadow` on merged `as one` meshes only for bodies whose `castsShadow` flipped or after a quality change;
- *  returns the count of active merged bodies. */
+/** Syncs `castShadow`, `visible`, and masked member indices on unified shadow-only caster slots; returns the count of
+ *  active merged bodies. Skips bodies whose `castsShadow` and global `shadowGen` have not changed. */
 export function syncAsOneShadows(force = false): number {
   const gen = shadowGen;
   for (const [body, one] of drawn) {
     const casts = body.castsShadow;
-    if (!force && one.bodyCast === casts && one.shadowGen === gen) continue;
-    one.bodyCast = casts;
-    one.shadowGen = gen;
-    const meshes = one.meshes;
-    const pieces = one.slotPieces;
-    for (let i = 0; i < meshes.length; i++) {
-      meshes[i].castShadow = casts && pieces[i].castShadow;
+    if (!force && one.lastShadowGen === gen && casts === one.lastCasts) continue;
+    one.lastCasts = casts;
+    one.lastShadowGen = gen;
+    const root = body.model.root;
+    const kind = one.kind;
+    const casters = one.shadowCasters;
+    for (let i = 0; i < casters.length; i++) {
+      const entry = casters[i];
+      const mask = shadowMaskOf(casts, entry.pieces, root);
+      if (!force && mask === entry.mask) continue;
+      entry.mask = mask;
+      const active = mask !== '0';
+      if (active) {
+        const target = mask === '1'
+          ? kind.geometries[kind.slotFrom.length + entry.sIdx]
+          : maskedShadowGeometry(kind, entry.sIdx, mask);
+        if (entry.mesh.geometry !== target) {
+          entry.mesh.geometry = target;
+          setWholeGeometry(entry.mesh, target);
+          entry.mesh.redraw();
+        }
+      }
+      entry.mesh.castShadow = active;
+      entry.mesh.visible = active;
     }
   }
   return drawn.size;
@@ -392,6 +662,14 @@ export function leaveAsOne(body: CrowdBody): void {
   one.pieces.forEach((piece, at) => {
     piece.layers.mask = one.layers[at];
   });
+  for (const caster of one.shadowCasters) {
+    for (const piece of caster.pieces) {
+      for (let p: Node | null = piece; p; p = p.parent) {
+        delete p.userData.shadowMember;
+        if (p === body.model.root) break;
+      }
+    }
+  }
   for (const mesh of one.meshes) mesh.removeFromParent();
   one.skeleton.dispose();
 }
