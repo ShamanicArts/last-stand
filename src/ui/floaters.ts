@@ -12,15 +12,47 @@ import type { Player } from '../entities/player';
 type WorldPos = { x: number; y: number; z: number };
 export type FloatKind = 'dmg' | 'crit' | 'head' | 'heal' | 'player' | 'info';
 
-interface Floater { label: Label; x: number; y: number; z: number; t: number; life: number; vx: number }
+interface Floater { label: Label; x: number; y: number; z: number; t: number; life: number; vx: number; active: boolean }
 interface Anchored { label: Label; at: () => WorldPos | null; clamp: boolean; hides: boolean; underHeroes: boolean }
 
 const floats: Floater[] = [];
-/** the most floating texts shown at once: past it, the oldest goes to make room (each takes a slot of the label
- *  atlas, which grows with the canvas's ratio: 250 of a heavy fight's take a third to a half of it at any ratio) */
+/** Circular write cursor into `floats` once at `MAX_FLOATS` (O(1) slot reuse, zero `shift()`/`splice()`/`Label` churn). */
+let floatCursor = 0;
+let floatActiveCount = 0;
+/** the most floating texts shown at once: past it, the oldest slot is overwritten in place */
 const MAX_FLOATS = 250;
 const anchored = new Map<Label, Anchored>();
 const v = new Vec3();
+const _proj = { x: 0, y: 0, behind: false };
+const hexCache = new Map<number, string>();
+const styleCache = new Map<string, TextStyle>();
+
+function hexOf(color: number | string): string {
+  if (typeof color === 'string') return color;
+  let s = hexCache.get(color);
+  if (s === undefined) {
+    s = '#' + new Color(color).getHexString();
+    hexCache.set(color, s);
+  }
+  return s;
+}
+
+function floatStyleOf(kind: FloatKind, col: string): TextStyle {
+  const key = `${kind}:${col}`;
+  let s = styleCache.get(key);
+  if (!s) {
+    s = { ...FLOAT_STYLE[kind], color: col };
+    styleCache.set(key, s);
+  }
+  return s;
+}
+
+function projectInto(x: number, y: number, z: number, out: { x: number; y: number; behind: boolean }): void {
+  v.set(x, y, z).project(G.camera);
+  out.x = (v.x * 0.5 + 0.5) * window.innerWidth;
+  out.y = (-v.y * 0.5 + 0.5) * window.innerHeight;
+  out.behind = v.z > 1;
+}
 
 export function project(x: number, y: number, z: number): { x: number; y: number; behind: boolean } {
   v.set(x, y, z).project(G.camera);
@@ -141,21 +173,42 @@ export function promptArt(key: string, text: string, s: TextStyle, fill?: number
 }
 
 export function floatText(x: number, y: number, z: number, text: string | number, kind: FloatKind = 'dmg', color: number | string = 0xffffff): void {
-  const col = typeof color === 'number' ? '#' + new Color(color).getHexString() : color;
-  const label = new Label(ORDER.float);
-  const style = { ...FLOAT_STYLE[kind], color: col };
+  const col = hexOf(color);
+  const style = floatStyleOf(kind, col);
   const formatted = kind === 'head' || kind === 'crit' ? `${text}!` : String(text);
+  const life = kind === 'head' ? 1.3 : kind === 'crit' ? 1.1 : 0.85;
+  const fx = x + (Math.random() - 0.5) * 0.6;
+  const fz = z + (Math.random() - 0.5) * 0.6;
+  const vx = (Math.random() - 0.5) * 40;
+
+  let slot: Floater;
+  if (floats.length < MAX_FLOATS) {
+    const label = new Label(ORDER.float);
+    label.ax = label.ay = 0.5;
+    slot = { label, x: fx, y, z: fz, t: 0, life, vx, active: true };
+    floats.push(slot);
+    floatActiveCount++;
+  } else {
+    slot = floats[floatCursor];
+    floatCursor = (floatCursor + 1) % MAX_FLOATS;
+    if (!slot.active) floatActiveCount++;
+    slot.x = fx;
+    slot.y = y;
+    slot.z = fz;
+    slot.t = 0;
+    slot.life = life;
+    slot.vx = vx;
+    slot.active = true;
+  }
+
   if (isNumericFloater(formatted)) {
-    label.showParts(kind === 'head'
+    slot.label.showParts(kind === 'head'
       ? headshotFloatParts(formatted, style, HEADSHOT_LABEL, CAPS, HEADSHOT_GAP)
       : numericFloatParts(formatted, style));
   } else {
-    label.show(kind === 'head' ? headshotArt(formatted, style) : textArt(formatted, style));
+    slot.label.show(kind === 'head' ? headshotArt(formatted, style) : textArt(formatted, style));
   }
-  label.ax = label.ay = 0.5;
-  if (floats.length >= MAX_FLOATS) floats.shift()!.label.remove();
-  const life = kind === 'head' ? 1.3 : kind === 'crit' ? 1.1 : 0.85;
-  floats.push({ label, x: x + (Math.random() - 0.5) * 0.6, y, z: z + (Math.random() - 0.5) * 0.6, t: 0, life, vx: (Math.random() - 0.5) * 40 });
+  slot.label.shown = true;
 }
 
 /** how far a clamped label keeps from the screen's edges (px of the UI's reference layout, at the HUD's scale) */
@@ -277,27 +330,36 @@ export function removeLabel(label: Label | null | undefined): void {
 export function updateFloaters(dt: number): void {
   // (a float's rise and drift are px of the UI's reference layout, as its text is)
   const u = uiScales.hud;
-  for (let i = floats.length - 1; i >= 0; i--) {
+  const winW = window.innerWidth, winH = window.innerHeight;
+  for (let i = 0; i < floats.length; i++) {
     const f = floats[i];
+    if (!f.active) continue;
     f.t += dt;
     const k = f.t / f.life;
-    if (k >= 1) { f.label.remove(); floats.splice(i, 1); continue; }
-    const p = project(f.x, f.y, f.z);
+    if (k >= 1) {
+      f.active = false;
+      f.label.shown = false;
+      f.label.release();
+      floatActiveCount--;
+      continue;
+    }
+    projectInto(f.x, f.y, f.z, _proj);
     const rise = 60 * (1 - (1 - k) ** 2);
-    f.label.shown = !p.behind;
-    f.label.x = p.x + f.vx * k * u;
-    f.label.y = p.y - rise * u;
+    f.label.shown = !_proj.behind;
+    f.label.x = _proj.x + f.vx * k * u;
+    f.label.y = _proj.y - rise * u;
     f.label.scale = f.t < 0.12 ? 1 + (0.12 - f.t) * 6 : 1;
     f.label.alpha = k > 0.6 ? 1 - (k - 0.6) / 0.4 : 1;
   }
   for (const a of anchored.values()) {
     const w = a.at();
-    const p = w ? project(w.x, w.y, w.z) : null;
-    a.label.shown = !!p && !p.behind && !(a.hides && behindProp(w!));
-    if (!a.label.shown || !p) continue;
-    a.label.x = a.clamp ? Math.min(window.innerWidth - CLAMP.side * u, Math.max(CLAMP.side * u, p.x)) : p.x;
-    a.label.y = a.clamp ? Math.min(window.innerHeight - CLAMP.bottom * u, Math.max(CLAMP.top * u, p.y)) : p.y;
-    if (a.underHeroes && behindHero(a.label, w!, a.label.x, a.label.y)) a.label.shown = false;
+    if (!w) { a.label.shown = false; continue; }
+    projectInto(w.x, w.y, w.z, _proj);
+    a.label.shown = !_proj.behind && !(a.hides && behindProp(w));
+    if (!a.label.shown) continue;
+    a.label.x = a.clamp ? Math.min(winW - CLAMP.side * u, Math.max(CLAMP.side * u, _proj.x)) : _proj.x;
+    a.label.y = a.clamp ? Math.min(winH - CLAMP.bottom * u, Math.max(CLAMP.top * u, _proj.y)) : _proj.y;
+    if (a.underHeroes && behindHero(a.label, w, a.label.x, a.label.y)) a.label.shown = false;
   }
   layoutHooks.forEach((hook) => hook());
   layoutLabels();
@@ -309,9 +371,11 @@ const layoutHooks: (() => void)[] = [];
 export function onLayout(hook: () => void): void { layoutHooks.push(hook); }
 
 /** For a harness (tools/lab): how many numbers and words float now. */
-export const floatersShown = (): number => floats.length;
+export const floatersShown = (): number => floatActiveCount;
 
 export function clearFloaters(): void {
   for (const f of floats) f.label.remove();
   floats.length = 0;
+  floatCursor = 0;
+  floatActiveCount = 0;
 }
