@@ -16,9 +16,16 @@ import type { CrowdBody } from './crowd';
 import type { LegIK } from './ik';
 import { additive, type KitLooks } from '../../core/materials';
 import { mapMeanLinear } from '../../core/textures';
+import {
+  isSwarmCoreActive, isSwarmCoreFrameActive, pushSwarmCoreInstance, registerSwarmCoreKind,
+  setSwarmCoreKindFarEnabled, swarmCoreFarCount, swarmCoreFarView, swarmCoreMidCount, swarmCoreMidView,
+} from '../swarmCoreBridge';
 
 /** Maximum simultaneous live pooled skeletal rigs for closest visible swarm foes (rest draw via GPU pose bank). */
-export const MAX_LIVE_RIGS = 24;
+export const MAX_LIVE_RIGS = 16;
+/** Fixed dithered transition band (metres from focus) between mid (`swarm`) and 1-bone far (`swarmFar`) GPU tiers. */
+const FAR_START = 14;
+const FAR_END = 24;
 
 /** Set of enemy IDs allowed to hold a live pooled CPU `LegIK` rig this frame (closest `MAX_LIVE_RIGS` visible foes). */
 const featuredLive = new Set<number>();
@@ -27,8 +34,14 @@ const topIds = new Int32Array(128);
 const topD2 = new Float32Array(128);
 let frameFocusX = 0;
 let frameFocusZ = 0;
-let frameFarDist2 = 256;
+let frameFarStart = FAR_START;
+let frameFarEnd = FAR_END;
 const _slope = { x: 0, z: 0 };
+
+/** Deterministic [0, 1) hash per enemy ID for smooth, flicker-free stochastic LOD blending across `[farStart..farEnd]`. */
+function lodHash(id: number): number {
+  return ((Math.imul(id, 2654435761) >>> 8) & 0xffffff) * (1 / 16777216);
+}
 
 /** Selects at most `MAX_LIVE_RIGS` closest visible alive non-boss foes to the player/camera focus for live `LegIK`;
  *  every other pooled foe renders through the single-draw GPU pose-banked swarm batch. Uses ~15% distance hysteresis
@@ -40,9 +53,7 @@ export function selectFeaturedLive(
   prevFeatured.clear();
   for (const id of featuredLive) prevFeatured.add(id);
   featuredLive.clear();
-  // Adaptive live-rig cap: full 24 close-up rigs in normal waves, tapering under massive crowds to save full-res tris & shadows.
-  const targetLive = enemies.length >= 250 ? 10 : enemies.length >= 120 ? 16 : MAX_LIVE_RIGS;
-  const cap = Math.min(targetLive, topIds.length);
+  const cap = Math.min(MAX_LIVE_RIGS, topIds.length);
   if (cap === 0) return;
 
   const cam = G.camera.position;
@@ -51,8 +62,8 @@ export function selectFeaturedLive(
   const focusZ = G.player ? G.player.pos.z * 0.65 + cam.z * 0.35 : cam.z;
   frameFocusX = focusX;
   frameFocusZ = focusZ;
-  // Route distant swarm foes (>16 m, tightening to >9 m at 400+ foes) onto the ultra-coarse 1-bone far tier.
-  frameFarDist2 = enemies.length >= 400 ? 81 : 256;
+  frameFarStart = FAR_START;
+  frameFarEnd = FAR_END;
 
   let k = 0;
   let worstIdx = 0;
@@ -84,6 +95,32 @@ export function selectFeaturedLive(
 
 export function isFeaturedLive(id: number): boolean {
   return featuredLive.has(id);
+}
+
+/** Updates focus/LOD parameters and returns them for the fused Rust `SwarmCore` step. */
+export function swarmFocusParams(_enemyCount: number): {
+  focusX: number;
+  focusZ: number;
+  targetLive: number;
+  farStart: number;
+  farEnd: number;
+} {
+  const cam = G.camera.position;
+  const focusX = G.player ? G.player.pos.x * 0.65 + cam.x * 0.35 : cam.x;
+  const focusZ = G.player ? G.player.pos.z * 0.65 + cam.z * 0.35 : cam.z;
+  frameFocusX = focusX;
+  frameFocusZ = focusZ;
+  frameFarStart = FAR_START;
+  frameFarEnd = FAR_END;
+  return { focusX, focusZ, targetLive: Math.min(MAX_LIVE_RIGS, topIds.length), farStart: FAR_START, farEnd: FAR_END };
+}
+
+/** Replaces the frame's featured live rig IDs directly from `SwarmCore`'s Rust top-K selection (O(K)). */
+export function setFeaturedLiveIds(ids: Uint32Array): void {
+  prevFeatured.clear();
+  for (const id of featuredLive) prevFeatured.add(id);
+  featuredLive.clear();
+  for (let i = 0; i < ids.length; i++) featuredLive.add(ids[i]);
 }
 
 const IDLE_FRAMES = 8;
@@ -126,6 +163,7 @@ interface SwarmKind {
   paletteVersion: number;
   slotDoubleSided: readonly boolean[];
   vertOffsets: number[];
+  vertCounts: number[];
   simplified: boolean;
   farSimplified: boolean;
   buf: Float32Array;
@@ -134,6 +172,8 @@ interface SwarmKind {
   farBuf: Float32Array;
   farCapacity: number;
   farCount: number;
+  bankData: Float32Array;
+  coreKindId: number;
 }
 
 const kinds = new Map<string, SwarmKind | null>();
@@ -152,7 +192,6 @@ const _skinMat = new Mat4();
 const _pos = new Vec3();
 const _quat = new Quat();
 const _scale = new Vec3();
-const _rimZero = new Vec3();
 
 function holderOf(): Node {
   if (!holder) {
@@ -221,7 +260,8 @@ function writeDualQuat(m: Mat4, out: Float32Array, at: number): void {
   out[at + 7] = 0.5 * (-tx * qx - ty * qy - tz * qz);
 }
 
-/** Merges all scene slots of a foe kind into ONE InstancedGeometry with slot index in uv.x and 2-bone skin in color. */
+/** Merges all scene slots of a foe kind into ONE InstancedGeometry with slot index in uv.x and 2-bone skin in color.
+ *  DoubleSide slots emit a second negated-normal vertex range so flipped backfaces light accurately under FrontSide culling. */
 function buildMergedSwarmGeometry(
   srcGeos: readonly Geometry[],
   slotCount: number,
@@ -229,16 +269,19 @@ function buildMergedSwarmGeometry(
 ): {
   geo: InstancedGeometry;
   vertOffsets: number[];
+  vertCounts: number[];
   rawVerts: RawSwarmVerts;
 } {
   let totalVerts = 0;
   let totalIndices = 0;
   const vertOffsets: number[] = [];
+  const vertCounts: number[] = [];
   for (let s = 0; s < slotCount; s++) {
     const g = srcGeos[s];
     vertOffsets.push(totalVerts);
     const vCount = (g.attributes.position as Attribute).count;
-    totalVerts += vCount;
+    vertCounts.push(vCount);
+    totalVerts += slotDoubleSided[s] ? vCount * 2 : vCount;
     const rawIdx = g.index ? g.index.count : vCount;
     totalIndices += slotDoubleSided[s] ? rawIdx * 2 : rawIdx;
   }
@@ -259,15 +302,18 @@ function buildMergedSwarmGeometry(
     const sWt = g.attributes.skinWeight as Attribute;
     const vCount = pos.count;
     const slotId = Math.min(s, SWARM_MAX_SLOTS - 1);
+    const dbl = slotDoubleSided[s];
 
     for (let i = 0; i < vCount; i++) {
       const vo = vBase + i;
-      posOut[vo * 3] = pos.getX(i);
-      posOut[vo * 3 + 1] = pos.getY(i);
-      posOut[vo * 3 + 2] = pos.getZ(i);
-      normOut[vo * 3] = norm.getX(i);
-      normOut[vo * 3 + 1] = norm.getY(i);
-      normOut[vo * 3 + 2] = norm.getZ(i);
+      const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
+      const nx = norm.getX(i), ny = norm.getY(i), nz = norm.getZ(i);
+      posOut[vo * 3] = px;
+      posOut[vo * 3 + 1] = py;
+      posOut[vo * 3 + 2] = pz;
+      normOut[vo * 3] = nx;
+      normOut[vo * 3 + 1] = ny;
+      normOut[vo * 3 + 2] = nz;
       uvOut[vo * 2] = slotId;
       uvOut[vo * 2 + 1] = 0;
 
@@ -286,10 +332,27 @@ function buildMergedSwarmGeometry(
       if (w1 < 0) w1 = 0;
       const sum = w0 + w1;
       const inv = sum > 1e-6 ? 1 / sum : 1;
+      const sw0 = w0 * inv, sw1 = w1 * inv;
       skinCol[vo * 4] = b0;
       skinCol[vo * 4 + 1] = b1;
-      skinCol[vo * 4 + 2] = w0 * inv;
-      skinCol[vo * 4 + 3] = w1 * inv;
+      skinCol[vo * 4 + 2] = sw0;
+      skinCol[vo * 4 + 3] = sw1;
+
+      if (dbl) {
+        const bo = vo + vCount;
+        posOut[bo * 3] = px;
+        posOut[bo * 3 + 1] = py;
+        posOut[bo * 3 + 2] = pz;
+        normOut[bo * 3] = -nx;
+        normOut[bo * 3 + 1] = -ny;
+        normOut[bo * 3 + 2] = -nz;
+        uvOut[bo * 2] = slotId;
+        uvOut[bo * 2 + 1] = 0;
+        skinCol[bo * 4] = b0;
+        skinCol[bo * 4 + 1] = b1;
+        skinCol[bo * 4 + 2] = sw0;
+        skinCol[bo * 4 + 3] = sw1;
+      }
     }
 
     const gIdx = g.index;
@@ -299,12 +362,12 @@ function buildMergedSwarmGeometry(
     } else {
       for (let i = 0; i < vCount; i++) idxOut[iAt++] = vBase + i;
     }
-    if (slotDoubleSided[s]) {
+    if (dbl) {
       const endAt = iAt;
       for (let i = startAt; i + 2 < endAt; i += 3) {
-        idxOut[iAt++] = idxOut[i];
-        idxOut[iAt++] = idxOut[i + 2];
-        idxOut[iAt++] = idxOut[i + 1];
+        idxOut[iAt++] = idxOut[i] + vCount;
+        idxOut[iAt++] = idxOut[i + 2] + vCount;
+        idxOut[iAt++] = idxOut[i + 1] + vCount;
       }
     }
   }
@@ -317,7 +380,7 @@ function buildMergedSwarmGeometry(
   geo.setIndex(new Attribute(idxOut, 1));
   geo.instanceCount = 0;
   geo.userData.shared = true;
-  return { geo, vertOffsets, rawVerts: { pos: posOut, norm: normOut, uv: uvOut, col: skinCol } };
+  return { geo, vertOffsets, vertCounts, rawVerts: { pos: posOut, norm: normOut, uv: uvOut, col: skinCol } };
 }
 
 /** Compacts vertex attributes to only referenced vertices after index simplification (cuts GPU vertex fetch ~6-8x).
@@ -374,7 +437,16 @@ function compactSwarmGeometry(
 }
 
 function buildPaletteEntry(m: LitMaterial): { entry: SwarmPaletteEntry; resolved: boolean } {
-  const ei = (m.emissiveIntensity ?? 1) * (m.emissiveMap ? 0.06 : 1);
+  let er = 1, eg = 1, eb = 1;
+  if (m.emissiveMap) {
+    const eMean = mapMeanLinear(m.emissiveMap);
+    if (eMean) {
+      er = eMean[0]; eg = eMean[1]; eb = eMean[2];
+    } else {
+      er = eg = eb = 0.02;
+    }
+  }
+  const ei = m.emissiveIntensity ?? 1;
   let mr = 1, mg = 1, mb = 1;
   let resolved = true;
   if (m.map) {
@@ -386,6 +458,8 @@ function buildPaletteEntry(m: LitMaterial): { entry: SwarmPaletteEntry; resolved
       resolved = false;
     }
   }
+  const kit = (m as { kitLooks?: KitLooks }).kitLooks;
+  const rv = kit?.rim.value;
   return {
     resolved,
     entry: {
@@ -393,10 +467,14 @@ function buildPaletteEntry(m: LitMaterial): { entry: SwarmPaletteEntry; resolved
       baseG: m.color.g * mg,
       baseB: m.color.b * mb,
       roughness: m.roughness,
-      emissiveR: m.emissive.r * ei,
-      emissiveG: m.emissive.g * ei,
-      emissiveB: m.emissive.b * ei,
+      emissiveR: m.emissive.r * ei * er,
+      emissiveG: m.emissive.g * ei * eg,
+      emissiveB: m.emissive.b * ei * eb,
       metalness: m.metalness,
+      rimR: rv ? rv.r : 0,
+      rimG: rv ? rv.g : 0,
+      rimB: rv ? rv.b : 0,
+      nearGlow: kit ? kit.near.value : 0,
     },
   };
 }
@@ -422,18 +500,39 @@ function refreshKindPalette(kind: SwarmKind): void {
 function trySimplifyTier(kind: SwarmKind, far: boolean): void {
   if ((far ? kind.farSimplified : kind.simplified) || !kind.rawVerts) return;
   const n = kind.srcGeos.length;
-  const use = far ? 'swarmFar' : 'swarm';
   let allSettled = true;
   let totalIndices = 0;
   const perSlot: (Uint32Array | Attribute)[] = [];
   for (let s = 0; s < n; s++) {
     const g = kind.srcGeos[s];
-    const coarse = far ? swarmFarFoeIndex(g) : swarmFoeIndex(g);
-    if (!coarse && !detailSettled(g, use)) {
+    const pal = kind.palette[s];
+    const srcMat = kind.srcMats[s];
+    const isPureEmissive = !srcMat?.emissiveMap && pal !== undefined && (pal.emissiveR + pal.emissiveG + pal.emissiveB) > 0.05;
+    const rawTris = (g.index ? g.index.count : (g.attributes.position as Attribute).count) / 3;
+    const mult = kind.slotDoubleSided[s] ? 2 : 1;
+
+    // Pure emissive parts (eyes, runes, glowcaps, witch orbs) keep full geometry at both tiers so tiny glows never collapse.
+    if (isPureEmissive && rawTris <= 450 && g.index) {
+      perSlot.push(g.index);
+      totalIndices += g.index.count * mult;
+      continue;
+    }
+
+    // Tiny DoubleSide foliage/moss strand accents keep full geometry on mid so ferns & tufts stay crisp without bloating large leaf/robe slots.
+    if (!far && kind.slotDoubleSided[s] && rawTris <= 250 && g.index) {
+      perSlot.push(g.index);
+      totalIndices += g.index.count * mult;
+      continue;
+    }
+
+    // Emissive slots and small accents stay on mid (`swarm`) even in the far tier; large DoubleSide bodies (e.g. robes, leaf canopies >= 600 tris) simplify cleanly in far.
+    const keepOnMid = isPureEmissive || rawTris < 320 || (kind.slotDoubleSided[s] && rawTris < 600);
+    const slotUse = (far && !keepOnMid) ? 'swarmFar' : 'swarm';
+    const coarse = slotUse === 'swarmFar' ? swarmFarFoeIndex(g) : swarmFoeIndex(g);
+    if (!coarse && !detailSettled(g, slotUse)) {
       allSettled = false;
       break;
     }
-    const mult = kind.slotDoubleSided[s] ? 2 : 1;
     if (coarse) {
       perSlot.push(coarse);
       totalIndices += coarse.length * mult;
@@ -450,6 +549,7 @@ function trySimplifyTier(kind: SwarmKind, far: boolean): void {
   let iAt = 0;
   for (let s = 0; s < n; s++) {
     const vBase = kind.vertOffsets[s];
+    const vCount = kind.vertCounts[s];
     const src = perSlot[s];
     const startAt = iAt;
     if (src instanceof Uint32Array) {
@@ -460,9 +560,9 @@ function trySimplifyTier(kind: SwarmKind, far: boolean): void {
     if (kind.slotDoubleSided[s]) {
       const endAt = iAt;
       for (let i = startAt; i + 2 < endAt; i += 3) {
-        merged[iAt++] = merged[i];
-        merged[iAt++] = merged[i + 2];
-        merged[iAt++] = merged[i + 1];
+        merged[iAt++] = merged[i] + vCount;
+        merged[iAt++] = merged[i + 2] + vCount;
+        merged[iAt++] = merged[i + 1] + vCount;
       }
     }
   }
@@ -474,6 +574,7 @@ function trySimplifyTier(kind: SwarmKind, far: boolean): void {
     kind.farGeo = farGeo;
     kind.farMesh.geometry = farGeo;
     kind.farSimplified = true;
+    if (kind.coreKindId >= 0) setSwarmCoreKindFarEnabled(kind.coreKindId, true);
   } else {
     compactSwarmGeometry(kind.geo, kind.rawVerts, merged, false);
     kind.simplified = true;
@@ -574,35 +675,37 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
   const palette: SwarmPaletteEntry[] = [];
   const srcMats: LitMaterial[] = [];
   let paletteReady = true;
-  let rim: typeof _rimZero | LitMaterial['color'] = _rimZero;
-  let nearGlow = 1;
   for (let s = 0; s < slotCount; s++) {
     const m = meshes[s].material as LitMaterial;
     srcMats.push(m);
     const { entry, resolved } = buildPaletteEntry(m);
     if (!resolved) paletteReady = false;
     palette.push(entry);
-    const kit = (m as { kitLooks?: KitLooks }).kitLooks;
-    if (kit && rim === _rimZero) {
-      const rv = kit.rim.value;
-      if (rv.r + rv.g + rv.b > 0) {
-        rim = rv;
-        nearGlow = kit.near.value;
-      }
-    }
   }
 
   const srcGeos = geometries.slice(0, slotCount);
-  const slotDoubleSided: boolean[] = [];
+  const rawDoubleSided: boolean[] = [];
+  let totalRawTris = 0;
+  let dblRawTris = 0;
   for (let s = 0; s < slotCount; s++) {
-    slotDoubleSided.push((meshes[s].material as LitMaterial).side === DoubleSide);
+    const isDbl = (meshes[s].material as LitMaterial).side === DoubleSide;
+    rawDoubleSided.push(isDbl);
+    const g = srcGeos[s];
+    const tris = (g.index ? g.index.count : (g.attributes.position as Attribute).count) / 3;
+    totalRawTris += tris;
+    if (isDbl) dblRawTris += tris;
   }
-  const { geo, vertOffsets, rawVerts } = buildMergedSwarmGeometry(srcGeos, slotCount, slotDoubleSided);
-  // FrontSide enables hardware backface culling across 100% of solid enemy bodies (only thin DoubleSide slots emit flipped faces).
-  const mat = new LitMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0 });
-  const farMat = new LitMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0 });
+  // Kinds dominated by DoubleSide surfaces (e.g. robed witches) use hardware DoubleSide directly instead of duplicating backfaces.
+  const useHardwareDoubleSide = totalRawTris > 0 && dblRawTris > totalRawTris * 0.35;
+  const slotDoubleSided = useHardwareDoubleSide ? rawDoubleSided.map(() => false) : rawDoubleSided;
+  const { geo, vertOffsets, vertCounts, rawVerts } = buildMergedSwarmGeometry(srcGeos, slotCount, slotDoubleSided);
+  // FrontSide enables hardware backface culling across solid enemy bodies (only small DoubleSide slots emit negated-normal backfaces).
+  const mat = new LitMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0, ...(useHardwareDoubleSide ? { side: DoubleSide } : {}) });
+  const farMat = new LitMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0, ...(useHardwareDoubleSide ? { side: DoubleSide } : {}) });
   const farBuf = new Float32Array(bankFloats + initialCap * 16);
-  farBuf.set(buf.subarray(0, bankFloats));
+  const bankData = buf.slice(0, bankFloats);
+  farBuf.set(bankData);
+  const coreKindId = isSwarmCoreActive() ? registerSwarmCoreKind(type, bankData, false) : -1;
 
   const kind: SwarmKind = {
     name: type,
@@ -623,6 +726,7 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
     paletteVersion: 1,
     slotDoubleSided,
     vertOffsets,
+    vertCounts,
     simplified: false,
     farSimplified: false,
     buf,
@@ -631,25 +735,35 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
     farBuf,
     farCapacity: initialCap,
     farCount: 0,
+    bankData,
+    coreKindId,
   };
 
   attachSwarmLook(mat, {
     bankMatRows,
     boneStride,
-    nearGlow,
-    rim,
     palette,
     paletteVersion: () => kind.paletteVersion,
-    list: () => kind.buf.subarray(0, kind.bankFloats + kind.count * 16),
+    list: () => {
+      if (isSwarmCoreFrameActive() && kind.coreKindId >= 0) {
+        const view = swarmCoreMidView(kind.coreKindId, kind.bankFloats);
+        if (view) return view;
+      }
+      return kind.buf.subarray(0, kind.bankFloats + kind.count * 16);
+    },
   });
   attachSwarmLook(farMat, {
     bankMatRows,
     boneStride,
-    nearGlow,
-    rim,
     palette,
     paletteVersion: () => kind.paletteVersion,
-    list: () => kind.farBuf.subarray(0, kind.bankFloats + kind.farCount * 16),
+    list: () => {
+      if (isSwarmCoreFrameActive() && kind.coreKindId >= 0) {
+        const view = swarmCoreFarView(kind.coreKindId, kind.bankFloats);
+        if (view) return view;
+      }
+      return kind.farBuf.subarray(0, kind.bankFloats + kind.farCount * 16);
+    },
   });
 
   const mesh = new Mesh(geo, mat);
@@ -689,10 +803,13 @@ export function swarmWarmMeshes(type: string): Node[] {
 
 /** Resets per-frame active counts for all baked swarm kinds and instanced elite auras. */
 export function beginSwarmFrame(): void {
+  const coreReady = isSwarmCoreActive();
   for (const kind of kinds.values()) {
-    if (kind) {
-      kind.count = 0;
-      kind.farCount = 0;
+    if (!kind) continue;
+    kind.count = 0;
+    kind.farCount = 0;
+    if (coreReady && kind.coreKindId < 0) {
+      kind.coreKindId = registerSwarmCoreKind(kind.name, kind.bankData, kind.farSimplified);
     }
   }
   auraCount = 0;
@@ -739,38 +856,23 @@ export function pushSwarmFoe(
   char: number,
   hit: number,
   actionKind = 1,
+  enemyId = 0,
 ): void {
   const kind = kinds.get(type);
   if (!kind) return;
 
   const dx = x - frameFocusX;
   const dz = z - frameFocusZ;
-  const useFar = kind.farSimplified && dx * dx + dz * dz > frameFarDist2;
-
-  let b: Float32Array;
-  let o: number;
-  if (useFar) {
-    if (kind.farCount >= kind.farCapacity) {
-      const nextCap = kind.farCapacity * 2;
-      const nextBuf = new Float32Array(kind.bankFloats + nextCap * 16);
-      nextBuf.set(kind.farBuf);
-      kind.farBuf = nextBuf;
-      kind.farCapacity = nextCap;
+  let useFar = false;
+  if (kind.farSimplified) {
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= frameFarEnd * frameFarEnd) {
+      useFar = true;
+    } else if (d2 > frameFarStart * frameFarStart) {
+      const t = (Math.sqrt(d2) - frameFarStart) / Math.max(0.01, frameFarEnd - frameFarStart);
+      const s = t * t * (3 - 2 * t);
+      useFar = lodHash(enemyId) < s;
     }
-    b = kind.farBuf;
-    o = kind.bankFloats + kind.farCount * 16;
-    kind.farCount++;
-  } else {
-    if (kind.count >= kind.capacity) {
-      const nextCap = kind.capacity * 2;
-      const nextBuf = new Float32Array(kind.bankFloats + nextCap * 16);
-      nextBuf.set(kind.buf);
-      kind.buf = nextBuf;
-      kind.capacity = nextCap;
-    }
-    b = kind.buf;
-    o = kind.bankFloats + kind.count * 16;
-    kind.count++;
   }
 
   let rowA: number, rowB: number, blendW: number;
@@ -804,6 +906,40 @@ export function pushSwarmFoe(
   // O(1) lookup of prebaked static terrain gradient (zero per-frame finite-difference groundHeight probes).
   groundSlope(x, z, _slope);
 
+  if (isSwarmCoreFrameActive() && kind.coreKindId >= 0) {
+    pushSwarmCoreInstance(
+      kind.coreKindId, useFar, x, y, z, yaw, scale, rowA, rowB, blendW,
+      dissolve, frozen, char, hit, _slope.x, _slope.z,
+    );
+    return;
+  }
+
+  let b: Float32Array;
+  let o: number;
+  if (useFar) {
+    if (kind.farCount >= kind.farCapacity) {
+      const nextCap = kind.farCapacity * 2;
+      const nextBuf = new Float32Array(kind.bankFloats + nextCap * 16);
+      nextBuf.set(kind.farBuf);
+      kind.farBuf = nextBuf;
+      kind.farCapacity = nextCap;
+    }
+    b = kind.farBuf;
+    o = kind.bankFloats + kind.farCount * 16;
+    kind.farCount++;
+  } else {
+    if (kind.count >= kind.capacity) {
+      const nextCap = kind.capacity * 2;
+      const nextBuf = new Float32Array(kind.bankFloats + nextCap * 16);
+      nextBuf.set(kind.buf);
+      kind.buf = nextBuf;
+      kind.capacity = nextCap;
+    }
+    b = kind.buf;
+    o = kind.bankFloats + kind.count * 16;
+    kind.count++;
+  }
+
   b[o] = x;
   b[o + 1] = y;
   b[o + 2] = z;
@@ -825,14 +961,22 @@ export function pushSwarmFoe(
 /** Finalizes GPU instance counts, visibility, and async mesh simplification for every swarm kind. */
 export function endSwarmFrame(): void {
   if (holder && holder.parent !== G.scene) G.scene.add(holder);
+  const coreFrame = isSwarmCoreFrameActive();
   for (const kind of kinds.values()) {
     if (!kind) continue;
     if (!kind.paletteReady) refreshKindPalette(kind);
     if (!kind.simplified || !kind.farSimplified) trySimplifyKind(kind);
-    kind.geo.instanceCount = kind.count;
-    kind.mesh.visible = kind.count > 0;
-    kind.farGeo.instanceCount = kind.farCount;
-    kind.farMesh.visible = kind.farCount > 0;
+    const midCount = coreFrame && kind.coreKindId >= 0 ? swarmCoreMidCount(kind.coreKindId) : kind.count;
+    const farCount = coreFrame && kind.coreKindId >= 0 ? swarmCoreFarCount(kind.coreKindId) : kind.farCount;
+    kind.geo.instanceCount = midCount;
+    kind.mesh.visible = midCount > 0;
+    // Only write farGeo.instanceCount once farSimplified has replaced the initial shared `geo` alias.
+    if (kind.farSimplified && kind.farGeo !== kind.geo) {
+      kind.farGeo.instanceCount = farCount;
+      kind.farMesh.visible = farCount > 0;
+    } else {
+      kind.farMesh.visible = false;
+    }
   }
   if (auraMesh) {
     auraMesh.count = auraCount;

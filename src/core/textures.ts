@@ -76,24 +76,32 @@ function paint(maps: PBRCanvases, d: PBRData, key: string): void {
     c.width = d.size; c.height = h;
     ctx2d(c).putImageData(new ImageData(data, d.size, h), 0, 0);
   }
-  const pixels = d.albedo.length >> 2;
-  const stride = Math.max(1, pixels >> 8);
-  let r = 0, g = 0, b = 0, n = 0;
-  for (let p = 0; p < pixels; p += stride) {
-    const o = p << 2;
-    r += srgbToLinear(d.albedo[o] * (1 / 255));
-    g += srgbToLinear(d.albedo[o + 1] * (1 / 255));
-    b += srgbToLinear(d.albedo[o + 2] * (1 / 255));
-    n++;
-  }
-  if (n > 0) meanAlbedo.set(maps.albedo, [r / n, g / n, b / n]);
+  // Even 16x16 2D grid sampling across the full texture (avoids power-of-two stride aliasing onto column 0).
+  recordLinearMean(maps.albedo, d.albedo, d.size, h);
   if (PAINTED_FROM.has(key)) albedos.set(key, new ImageData(d.albedo, d.size, h));
 }
 
-/** Mean linear RGB of a procedural PBR albedo `Texture`, or null if unavailable / not yet arrived. */
+/** Mean linear RGB of a procedural PBR albedo or emissive `Texture`, or null if unavailable / not yet arrived. */
 export function mapMeanLinear(tex: Texture | null | undefined): readonly [number, number, number] | null {
   if (!tex?.image) return null;
   return meanAlbedo.get(tex.image as HTMLCanvasElement) ?? null;
+}
+
+function recordLinearMean(canvas: HTMLCanvasElement, data: Uint8ClampedArray, w: number, h: number): void {
+  const stepX = Math.max(1, Math.floor(w / 32));
+  const stepY = Math.max(1, Math.floor(h / 32));
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let y = stepY >> 1; y < h; y += stepY) {
+    const row = y * w;
+    for (let x = stepX >> 1; x < w; x += stepX) {
+      const o = (row + x) << 2;
+      r += srgbToLinear(data[o] * (1 / 255));
+      g += srgbToLinear(data[o + 1] * (1 / 255));
+      b += srgbToLinear(data[o + 2] * (1 / 255));
+      n++;
+    }
+  }
+  if (n > 0) meanAlbedo.set(canvas, [r / n, g / n, b / n]);
 }
 
 /** `maps`' albedo's pixels: as its map came where the page paints from it (`PAINTED_FROM`), not read back from
@@ -533,6 +541,7 @@ export function cracks(seed = 5): CanvasTexture {
     img.data[i] = img.data[i + 1] = img.data[i + 2] = clamp(e * e, 0, 1) * 255; img.data[i + 3] = 255;
   }
   g.putImageData(img, 0, 0);
+  recordLinearMean(c, img.data, size, size);
   texCache[key] = toTexture(c, true, 1);
   return texCache[key];
 }
@@ -541,7 +550,7 @@ export function cracks(seed = 5): CanvasTexture {
 export function veins(seed = 3, count = 7): CanvasTexture {
   const key = `veins${seed},${count}`;
   if (texCache[key]) return texCache[key];
-  const r = mulberry(seed), size = 512, c = canvasOf(size), g = ctx2d(c);
+  const r = mulberry(seed), size = 512, c = canvasOf(size), g = readCtx2d(c);
   g.fillStyle = '#000'; g.fillRect(0, 0, size, size);
   g.lineCap = 'round'; g.lineJoin = 'round';
   const branch = (x: number, y: number, a: number, w: number, len: number, depth: number): void => {
@@ -560,6 +569,7 @@ export function veins(seed = 3, count = 7): CanvasTexture {
     }
   };
   for (let i = 0; i < count; i++) branch(r() * size, r() * size, r() * Math.PI * 2, 2.6, 14 + Math.floor(r() * 10), 2);
+  recordLinearMean(c, g.getImageData(0, 0, size, size).data, size, size);
   texCache[key] = toTexture(c, true, 1);
   return texCache[key];
 }

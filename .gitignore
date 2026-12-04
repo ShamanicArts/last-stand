@@ -37,3 +37,6 @@ tools/portraits/out/
 
 # Original Codex portrait paintings and local provenance
 .tmp/portrait-art/
+
+# Sidecar Rust crate build artifacts (compiled wasm pkg lives in src/entities/swarmCorePkg/)
+rust/swarm-core/target/

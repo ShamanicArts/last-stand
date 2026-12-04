@@ -1,13 +1,13 @@
 // GPU pose-banked swarm look (Warmap pose_bank architecture adapted for Bulwark's RustLook):
 // Skins all material slots of a foe kind in ONE instanced draw call directly in vertex_hook from a
 // Dual-Quaternion pose bank packed into `bones[(*v).list + ...]` with Warmap-style sign-matched 2-row
-// blending, analytic ground-slope foot conformity, per-slot material palette in m.c[2..33], and full
-// kit surface effects (dissolve, frost, char, hit flash, rim, near-glow).
-import type { Color, LitMaterial, Vec3 } from '../api/index.ts';
+// blending, analytic ground-slope foot conformity, per-slot material palette (base, emissive, rim, nearGlow)
+// in m.c[1..45], and full kit surface effects (dissolve, frost, char, hit flash, rim, near-glow).
+import type { LitMaterial } from '../api/index.ts';
 import { NEAR_GLOW } from '../../core/materials';
 import { rustLook, rustShader, type RustLook, type RustShader } from '../custom';
 
-export const SWARM_MAX_SLOTS = 16;
+export const SWARM_MAX_SLOTS = 15;
 
 const SWARM_SHADER: RustShader = rustShader({
   name: 'swarm-kit',
@@ -109,8 +109,9 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   if (dissolve > 0.0 && dn < dissolve) { return false; }
 
   let slot = min(u32(in.c0.w + 0.5), ${SWARM_MAX_SLOTS - 1}u);
-  let pal0 = m.c[2u + slot * 2u];
-  let pal1 = m.c[3u + slot * 2u];
+  let pal0 = m.c[1u + slot * 3u];
+  let pal1 = m.c[2u + slot * 3u];
+  let pal2 = m.c[3u + slot * 3u];
   let frost = mix(pal0.rgb, vec3f(0.55, 0.8, 1.0), frozen * 0.75);
   (*s).base = vec4f(mix(frost, vec3f(0.045, 0.035, 0.03), char * 0.9), 1.0);
   (*s).roughness = pal0.w;
@@ -121,7 +122,7 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   let facing = clamp(dot((*s).normal, normalize(g.cam_pos.xyz - in.world)), 0.0, 1.0);
   let near = clamp(pow(in.depth / ${NEAR_GLOW.ref.toFixed(1)}, ${NEAR_GLOW.pow.toFixed(2)}), ${NEAR_GLOW.min.toFixed(2)}, 1.0);
   let glowScale = in.c1.w;
-  (*s).emissive = (pal1.rgb * glowScale * mix(1.0, near, m.c[0].z) + m.c[1].rgb * pow(1.0 - facing, 3.0)
+  (*s).emissive = (pal1.rgb * glowScale * mix(1.0, near, pal2.w) + pal2.rgb * pow(1.0 - facing, 3.0)
       + vec3f(0.49, 1.0, 0.82) * edge * 3.0 + vec3f(0.25, 0.55, 0.9) * frozen * 0.35) * (1.0 - 0.7 * char)
     + vec3f(1.0, 0.32, 0.06) * char * smoothstep(0.6, 0.78, dn) * 1.6 * near
     + vec3f(1.0, 0.9, 0.85) * hit * 0.45 * near;
@@ -139,13 +140,15 @@ export interface SwarmPaletteEntry {
   emissiveG: number;
   emissiveB: number;
   metalness: number;
+  rimR: number;
+  rimG: number;
+  rimB: number;
+  nearGlow: number;
 }
 
 export interface SwarmLookConfig {
   bankMatRows: number;
   boneStride: number;
-  nearGlow: number;
-  rim: Color | Vec3;
   palette: readonly SwarmPaletteEntry[];
   paletteVersion: () => number;
   list: () => Float32Array;
@@ -153,7 +156,7 @@ export interface SwarmLookConfig {
 
 /** Attaches the single-draw GPU pose-banked swarm look (only re-describes if a deferred PBR map mean arrives). */
 export function attachSwarmLook(material: LitMaterial, cfg: SwarmLookConfig): RustLook {
-  const numbersUsed = 8 + Math.min(cfg.palette.length, SWARM_MAX_SLOTS) * 8;
+  const numbersUsed = 4 + Math.min(cfg.palette.length, SWARM_MAX_SLOTS) * 12;
   let lastVersion = cfg.paletteVersion();
   const look: RustLook = {
     shader: SWARM_SHADER,
@@ -169,14 +172,12 @@ export function attachSwarmLook(material: LitMaterial, cfg: SwarmLookConfig): Ru
     numbers(out) {
       out[0] = cfg.bankMatRows;
       out[1] = cfg.boneStride;
-      out[2] = cfg.nearGlow;
+      out[2] = 0;
       out[3] = 0;
-      cfg.rim.toArray(out, 4);
-      out[7] = 0;
       const n = Math.min(cfg.palette.length, SWARM_MAX_SLOTS);
       for (let i = 0; i < n; i++) {
         const p = cfg.palette[i];
-        const at = 8 + i * 8;
+        const at = 4 + i * 12;
         out[at] = p.baseR;
         out[at + 1] = p.baseG;
         out[at + 2] = p.baseB;
@@ -185,6 +186,10 @@ export function attachSwarmLook(material: LitMaterial, cfg: SwarmLookConfig): Ru
         out[at + 5] = p.emissiveG;
         out[at + 6] = p.emissiveB;
         out[at + 7] = p.metalness;
+        out[at + 8] = p.rimR;
+        out[at + 9] = p.rimG;
+        out[at + 10] = p.rimB;
+        out[at + 11] = p.nearGlow;
       }
     },
     list: cfg.list,

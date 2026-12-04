@@ -2,7 +2,7 @@
 import { Geometry, Mat4, Vec3 } from '../engine/api/index.ts';
 import { G } from '../state';
 import { FOE_SPACE } from '../data/balance';
-import { separateFoeGrid } from './foeGrid';
+import { foeGridMaxRadius, queryFoeBox, separateFoeGrid } from './foeGrid';
 import { wasmSeparatedThisTick } from '../entities/swarmWasm';
 import { groundHeight } from './ground';
 import { state as props, type Prop } from './destructible';
@@ -231,6 +231,8 @@ const placedHere = (e: Enemy): boolean => e.carried !== null || e.ownFor >= 0;
  *  a wall (left on top of each other, they were thrown on fanned out as they rode, and one came down 2.5 m across
  *  from where the host threw it; kept off each other alone, one ran into a copy not yet met and was shoved out of
  *  it 73 cm in a frame as it was met). */
+const _playerNearFoes: Enemy[] = [];
+
 export function separateEnemies(ownOnly = false): void {
   const list = G.enemies;
   if (ownOnly && !list.some(placedHere)) return;
@@ -244,20 +246,24 @@ export function separateEnemies(ownOnly = false): void {
   if (ownOnly || hasCarried || !wasmSeparatedThisTick()) {
     separateFoeGrid(list, FOE_SPACE.passes, ownOnly, placedHere, stands);
   }
-  for (let i = 0; i < list.length; i++) {
-    const a = list[i];
-    // (a foe thrown through the air flies over the others and the players; one under the floor meets none of them)
-    // (a hero's stand-in is placed where his hero is, pushed by nothing: entities/rival.ts)
-    if (!a.alive || a.spawning || a.tossed || a.buried || a.standIn) continue;
-    if (a.boss && !a.carried) {
-      for (const p of G.players) holdOffBoss(a, p);
-      continue;
-    }
-    if (!moves(a)) continue;
-    // (in a house's room the lobby's foes stand in the village's frame, unseen: none meets the hero there)
-    if (G.arena.room) continue;
-    for (const p of G.players) {
-      if (!p.active) continue;
+  // (in a house's room the lobby's foes stand in the village's frame, unseen: none meets the hero there)
+  if (G.arena.room) return;
+  // Single unified spatial-box path for 1 foe or 4,000 (carried foes already stay within reach of their carrier).
+  const reachPad = Math.max(3.5, foeGridMaxRadius() + 1.5);
+  for (const p of G.players) {
+    if (!p.active) continue;
+    const reach = p.radius + reachPad;
+    queryFoeBox(p.pos.x - reach, p.pos.z - reach, p.pos.x + reach, p.pos.z + reach, _playerNearFoes);
+    for (let i = 0; i < _playerNearFoes.length; i++) {
+      const a = _playerNearFoes[i];
+      // (a foe thrown through the air flies over the others and the players; one under the floor meets none of them)
+      // (a hero's stand-in is placed where his hero is, pushed by nothing: entities/rival.ts)
+      if (!a.alive || a.spawning || a.tossed || a.buried || a.standIn) continue;
+      if (a.boss && !a.carried) {
+        holdOffBoss(a, p);
+        continue;
+      }
+      if (!moves(a)) continue;
       const dx = a.pos.x - p.pos.x, dz = a.pos.z - p.pos.z;
       const min = a.radius + p.radius;
       const d2 = dx * dx + dz * dz;
@@ -272,7 +278,6 @@ export function separateEnemies(ownOnly = false): void {
           if (!p.local) continue;
           p.pos.x = a.pos.x - (dx / d) * min;
           p.pos.z = a.pos.z - (dz / d) * min;
-
         } else {
           // enemies yield the overlap so the player isn't shoved around
           a.pos.x = p.pos.x + (dx / d) * min;
@@ -281,4 +286,5 @@ export function separateEnemies(ownOnly = false): void {
       }
     }
   }
+  _playerNearFoes.length = 0;
 }

@@ -3,6 +3,7 @@
 // (bottomBar.ts, waveBadge.ts, decisionPanel.ts).
 import { duelObjective } from './duelHud';
 import { G } from '../state';
+import { queryFoeBox } from '../world/foeGrid';
 import { input } from '../core/input';
 import { rarityCounts } from '../loot/items';
 import { bossOfWave } from '../data/biomes';
@@ -563,19 +564,30 @@ export function updateHud(): void {
   updateTarget();
 }
 
+const _targetNear: Enemy[] = [];
+
 function updateTarget() {
   // (an encounter's main boss, never one of its guards: from play, the bar named a guard "The Bell-Warden" at the
   // Ossuary Cantor's wave; each guard's own bar is over it in the world)
-  let e = G.enemies.find((x) => x.boss && !x.guard && x.alive);
+  let e: Enemy | undefined;
+  const list = G.enemies;
+  for (let i = 0; i < list.length; i++) {
+    const x = list[i];
+    if (x.boss && !x.guard && x.alive) { e = x; break; }
+  }
   if (!e) {
     let best = 2.2;
-    for (const x of G.enemies) {
+    const gx = input.ground.x, gz = input.ground.z;
+    queryFoeBox(gx - 3.5, gz - 3.5, gx + 3.5, gz + 3.5, _targetNear);
+    for (let i = 0; i < _targetNear.length; i++) {
+      const x = _targetNear[i];
       // (a partner's stand-in is no foe: framed, he showed as one with a foe's bar, from play: "in coop sometimes
       // another player appears as enemy with its enemy health bar")
       if (!x.alive || x.spawning || x.ally) continue;
-      const d = Math.hypot(x.pos.x - input.ground.x, x.pos.z - input.ground.z) - x.radius;
+      const d = Math.hypot(x.pos.x - gx, x.pos.z - gz) - x.radius;
       if (d < best) { best = d; e = x; }
     }
+    _targetNear.length = 0;
   }
   const duel = h('#hud').classList.contains('duel');
   if (!e) { showTarget(null, duel); return; }

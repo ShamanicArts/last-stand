@@ -43,6 +43,15 @@ let gridEvadeCount = 0;
 let gridDrift = 0;
 let gridBatchDepth = 0;
 let gridListLen = 0;
+let gridSyncedTime = -1;
+let gridDirty = true;
+let gridBatchList: readonly Enemy[] | null = null;
+
+function ensureGridReady(list: readonly Enemy[] = gridBatchList ?? G.enemies): void {
+  if (gridDirty || (gridBatchDepth === 0 && (gridSyncedTime !== G.time || gridListLen !== list.length))) {
+    syncFoeGrid(list);
+  }
+}
 
 function ensureCapacity(n: number): void {
   if (n <= capacity) return;
@@ -128,21 +137,30 @@ export function syncFoeGrid(list: readonly Enemy[] = G.enemies): void {
   gridEvadeCount = evaders;
   gridDrift = 0;
   gridListLen = n;
+  gridSyncedTime = G.time;
+  gridDirty = false;
   indexCurrentCoords(count, Math.max(MIN_CELL, maxR * 2.05));
 }
 
-/** Open a frame batch (`updateEnemies` / `updateProjectiles`): syncs once at depth 0 so queries reuse one grid. */
+/** Open a frame batch (`updateEnemies` / `updateProjectiles`): marks the grid lazily so frames with zero spatial
+ *  queries pay zero rebuild cost, while any query inside the batch builds a fresh grid for that phase. */
 export function beginFoeGridBatch(list: readonly Enemy[] = G.enemies): void {
-  if (gridBatchDepth === 0) syncFoeGrid(list);
+  if (gridBatchDepth === 0) {
+    gridBatchList = list;
+    gridDirty = true;
+  }
   gridBatchDepth++;
 }
 
 /** Close a frame batch started by `beginFoeGridBatch`. */
 export function endFoeGridBatch(): void {
-  if (gridBatchDepth > 0) gridBatchDepth--;
+  if (gridBatchDepth > 0) {
+    gridBatchDepth--;
+    if (gridBatchDepth === 0) gridBatchList = null;
+  }
 }
 
-/** Track how far a foe moved during `updateEnemies`; rebuilds immediately on teleports/blinks or mid-tick spawns. */
+/** Track how far a foe moved during `updateEnemies`; invalidates lazily on teleports/blinks or mid-tick spawns. */
 export function trackFoeGridStep(
   oldX: number,
   oldZ: number,
@@ -151,14 +169,14 @@ export function trackFoeGridStep(
   list: readonly Enemy[] = G.enemies,
 ): void {
   if (list.length > gridListLen) {
-    syncFoeGrid(list);
+    gridDirty = true;
     return;
   }
   const dx = Math.abs(newX - oldX);
   const dz = Math.abs(newZ - oldZ);
   const d = dx > dz ? dx : dz;
   if (d > DRIFT_REBUILD) {
-    syncFoeGrid(list);
+    gridDirty = true;
     return;
   }
   if (d > gridDrift) gridDrift = d;
@@ -179,20 +197,22 @@ export function clearFoeGrid(): void {
   gridEvadeCount = 0;
   gridDrift = 0;
   gridListLen = 0;
+  gridSyncedTime = -1;
+  gridDirty = true;
 }
 
 export function foeGridHasEvaders(): boolean {
-  if (gridBatchDepth === 0) syncFoeGrid(G.enemies);
+  ensureGridReady();
   return gridEvadeCount > 0;
 }
 
 export function foeGridMaxRadius(): number {
-  if (gridBatchDepth === 0) syncFoeGrid(G.enemies);
+  ensureGridReady();
   return gridMaxRadius;
 }
 
 export function foeGridMaxReach(): number {
-  if (gridBatchDepth === 0) syncFoeGrid(G.enemies);
+  ensureGridReady();
   return gridMaxReach;
 }
 
@@ -398,7 +418,7 @@ export function nearestBlockingFoe(
   last: Enemy | null,
   out: BlockingFoeHit,
 ): boolean {
-  if (gridBatchDepth === 0) syncFoeGrid(G.enemies);
+  ensureGridReady();
   out.foe = null;
   out.hitR = 0;
   if (gridCount <= 1) return false;
@@ -460,7 +480,7 @@ export function nearestBlockingFoe(
  * Matches `foeInLine` exactly, pruning cells outside the corridor before touching bucket chains.
  */
 export function hasFoeInLine(e: Enemy, tx: number, tz: number, clearR: number): boolean {
-  if (gridBatchDepth === 0) syncFoeGrid(G.enemies);
+  ensureGridReady();
   if (gridCount <= 1) return false;
 
   const ex = e.pos.x;
@@ -520,7 +540,7 @@ export function queryFoeBox(
   maxZ: number,
   out: Enemy[],
 ): number {
-  if (gridBatchDepth === 0) syncFoeGrid(G.enemies);
+  ensureGridReady();
   out.length = 0;
   if (gridCount === 0) return 0;
 
@@ -541,5 +561,57 @@ export function queryFoeBox(
     }
   }
   for (let k = 0; k < found; k++) out.push(gridFoe[scratchIndices[k]]!);
+  return found;
+}
+
+/**
+ * Append every indexed alive foe whose XZ cell lies near the 2D ray segment `(ox, oz) -> (ox + dx, oz + dz)`
+ * padded by `pad` (plus `gridMaxReach` and `gridDrift`). Reuses the current frame's spatial grid when fresh,
+ * turning `aimAlong`'s O(N) full-enemy scan into an O(1) cell corridor sweep.
+ */
+export function queryFoeRay(
+  ox: number,
+  oz: number,
+  dx: number,
+  dz: number,
+  pad: number,
+  out: Enemy[],
+): number {
+  ensureGridReady(G.enemies);
+  out.length = 0;
+  if (gridCount === 0) return 0;
+
+  const len = Math.hypot(dx, dz);
+  const rMax = Math.max(gridMaxRadius * 1.25, gridMaxReach) + pad + gridDrift;
+  const minX = ox + (dx < 0 ? dx : 0) - rMax;
+  const maxX = ox + (dx > 0 ? dx : 0) + rMax;
+  const minZ = oz + (dz < 0 ? dz : 0) - rMax;
+  const maxZ = oz + (dz > 0 ? dz : 0) + rMax;
+
+  const cs = gridCellSize;
+  const inv = gridInvCell;
+  const minCx = Math.floor(minX * inv);
+  const maxCx = Math.floor(maxX * inv);
+  const minCz = Math.floor(minZ * inv);
+  const maxCz = Math.floor(maxZ * inv);
+  const ux = len > 1e-4 ? dx / len : 0;
+  const uz = len > 1e-4 ? dz / len : 0;
+  const sideLimit = rMax + cs * 0.7072;
+
+  let found = 0;
+  for (let cz = minCz; cz <= maxCz; cz++) {
+    const ccz = (cz + 0.5) * cs - oz;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      if (len > 1e-4) {
+        const ccx = (cx + 0.5) * cs - ox;
+        if (Math.abs(ccx * uz - ccz * ux) > sideLimit) continue;
+      }
+      for (let i = cellHead[hashCell(cx, cz)]; i !== -1; i = cellNext[i]) {
+        if (cellX[i] !== cx || cellZ[i] !== cz) continue;
+        out.push(gridFoe[i]!);
+        found++;
+      }
+    }
+  }
   return found;
 }

@@ -7,6 +7,7 @@ import { G } from '../state';
 import { CAMERA } from '../data/balance';
 import { tunable } from './tuning';
 import { GROUND_LEVELS, groundHeight } from '../world/ground';
+import { queryFoeRay } from '../world/foeGrid';
 import { castSolid } from '../fx/stuckArrows';
 import { onHead } from '../combat/strikes';
 import type { Enemy } from '../entities/enemy';
@@ -206,6 +207,8 @@ function pastHero(r: Ray): number {
  * over the floor under it. A shot goes there and nowhere else: aimed at a man's chest over the floor, it flew over a
  * log, and on a foe the aim snapped to its feet. `offHero`: a body's point kept `AIM.near` off the hero (the crosshair's).
  */
+const _rayFoes: Enemy[] = [];
+
 function aimAlong(far: number, offHero = false): void {
   const r = ray.ray;
   let best = far, what = 'none', floor = far;
@@ -215,7 +218,11 @@ function aimAlong(far: number, offHero = false): void {
   }
   // the foes and props whose cylinders the ray enters before that, nearest first, met as they're drawn
   const near: [number, () => void, Enemy | null][] = [];
-  for (const e of G.enemies) {
+  const foePool: readonly Enemy[] = Number.isFinite(best)
+    ? (queryFoeRay(r.origin.x, r.origin.z, r.direction.x * best, r.direction.z * best, 0.5, _rayFoes), _rayFoes)
+    : G.enemies;
+  for (let i = 0; i < foePool.length; i++) {
+    const e = foePool[i];
     if (!e.alive || e.ally) continue;
     const y0 = e.worldY, out = Math.max(e.radius * ROUND, e.reach.out), t = cylinder(r, e.pos.x, e.pos.z, out, y0, y0 + Math.max(e.height * 1.1, e.reach.top));
     if (t < best) {
@@ -230,6 +237,7 @@ function aimAlong(far: number, offHero = false): void {
       }
     }
   }
+  _rayFoes.length = 0;
   for (const o of G.arena.obstacles) {
     const base = groundHeight(o.x, o.z), t = cylinder(r, o.x, o.z, o.r * ROUND, base, base + o.h * ROUND);
     if (t < best) near.push([t, () => o.prop?.raycast(ray, _hits), null]);
