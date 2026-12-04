@@ -76,15 +76,20 @@ function paint(maps: PBRCanvases, d: PBRData, key: string): void {
     c.width = d.size; c.height = h;
     ctx2d(c).putImageData(new ImageData(data, d.size, h), 0, 0);
   }
-  const pixels = d.albedo.length >> 2;
-  const stride = Math.max(1, pixels >> 8);
+  // Even 16x16 2D grid sampling across the full texture (avoids power-of-two stride aliasing onto column 0).
+  const w = d.size;
+  const stepX = Math.max(1, Math.floor(w / 16));
+  const stepY = Math.max(1, Math.floor(h / 16));
   let r = 0, g = 0, b = 0, n = 0;
-  for (let p = 0; p < pixels; p += stride) {
-    const o = p << 2;
-    r += srgbToLinear(d.albedo[o] * (1 / 255));
-    g += srgbToLinear(d.albedo[o + 1] * (1 / 255));
-    b += srgbToLinear(d.albedo[o + 2] * (1 / 255));
-    n++;
+  for (let y = stepY >> 1; y < h; y += stepY) {
+    const row = y * w;
+    for (let x = stepX >> 1; x < w; x += stepX) {
+      const o = (row + x) << 2;
+      r += srgbToLinear(d.albedo[o] * (1 / 255));
+      g += srgbToLinear(d.albedo[o + 1] * (1 / 255));
+      b += srgbToLinear(d.albedo[o + 2] * (1 / 255));
+      n++;
+    }
   }
   if (n > 0) meanAlbedo.set(maps.albedo, [r / n, g / n, b / n]);
   if (PAINTED_FROM.has(key)) albedos.set(key, new ImageData(d.albedo, d.size, h));

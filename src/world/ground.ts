@@ -38,7 +38,29 @@ export interface Relief {
 let relief: Relief | null = null;
 /** how many times the relief was set, so a copy of it (the engine's) knows when to take it again */
 let reliefSets = 0;
+function bakeReliefSlopes(r: Relief): void {
+  const { heights, n, cell } = r;
+  const slopeX = new Float32Array(n * n);
+  const slopeZ = new Float32Array(n * n);
+  const span = Math.max(1, Math.round(0.3 / Math.max(1e-3, cell)));
+  const invSpan = 1 / (2 * span * cell);
+  for (let j = 0; j < n; j++) {
+    const j0 = Math.max(0, j - span), j1 = Math.min(n - 1, j + span);
+    const row = j * n, row0 = j0 * n, row1 = j1 * n;
+    for (let i = 0; i < n; i++) {
+      const i0 = Math.max(0, i - span), i1 = Math.min(n - 1, i + span);
+      const sx = (heights[row + i1] - heights[row + i0]) * invSpan;
+      const sz = (heights[row1 + i] - heights[row0 + i]) * invSpan;
+      slopeX[row + i] = sx < -0.6 ? -0.6 : sx > 0.6 ? 0.6 : sx;
+      slopeZ[row + i] = sz < -0.6 ? -0.6 : sz > 0.6 ? 0.6 : sz;
+    }
+  }
+  r.slopeX = slopeX;
+  r.slopeZ = slopeZ;
+}
+
 export function setRelief(r: Relief | null): void {
+  if (r && (!r.slopeX || !r.slopeZ)) bakeReliefSlopes(r);
   relief = r;
   reliefSets++;
 }
@@ -66,23 +88,9 @@ export function tubesRelief(tubes: [number, number, number, number][][], half: n
   for (const tube of tubes) {
     for (let s = 0; s + 1 < tube.length; s++) layCapsule(tube[s], tube[s + 1], heights, n, cell, half);
   }
-  // Prebake static local slopes over a ±0.3 m span (3 cells) once at biome build time for O(1) lookups.
-  const slopeX = new Float32Array(n * n);
-  const slopeZ = new Float32Array(n * n);
-  const span = 3;
-  const invSpan = 1 / (2 * span * cell);
-  for (let j = 0; j < n; j++) {
-    const j0 = Math.max(0, j - span), j1 = Math.min(n - 1, j + span);
-    const row = j * n, row0 = j0 * n, row1 = j1 * n;
-    for (let i = 0; i < n; i++) {
-      const i0 = Math.max(0, i - span), i1 = Math.min(n - 1, i + span);
-      const sx = (heights[row + i1] - heights[row + i0]) * invSpan;
-      const sz = (heights[row1 + i] - heights[row0 + i]) * invSpan;
-      slopeX[row + i] = sx < -0.6 ? -0.6 : sx > 0.6 ? 0.6 : sx;
-      slopeZ[row + i] = sz < -0.6 ? -0.6 : sz > 0.6 ? 0.6 : sz;
-    }
-  }
-  return { half, cell, n, heights, slopeX, slopeZ };
+  const r: Relief = { half, cell, n, heights };
+  bakeReliefSlopes(r);
+  return r;
 }
 
 /** O(1) lookup of the prebaked static terrain slope at (x, z); writes (0, 0) on flat arenas. */

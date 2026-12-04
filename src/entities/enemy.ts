@@ -105,9 +105,13 @@ import {
 } from './models/rigPool';
 import {
   beginSwarmFrame, canSwarmKind, clearSwarm, endSwarmFrame, isFeaturedLive,
-  pushSwarmAura, pushSwarmFoe, selectFeaturedLive,
+  pushSwarmAura, pushSwarmFoe, selectFeaturedLive, setFeaturedLiveIds, swarmFocusParams,
 } from './models/swarmBank';
-import { isSwarmWasmActive, stepSwarmWasm, wasmFlowMatches } from './swarmWasm';
+import { isSwarmWasmActive, markWasmSeparated, stepSwarmWasm, wasmFlowMatches } from './swarmWasm';
+import {
+  clearSwarmCore, isSwarmCoreActive, releaseSwarmCoreSlot, SC_OUT_IN_VIEW, SC_OUT_PACKED,
+  setSwarmCoreFrameActive, stepAndPackSwarmCore,
+} from './swarmCoreBridge';
 import { bossFrame, bossLook, checkPhase, shareHit, telegraphShare, weakLooks } from './bossKit';
 
 /** a co-op guest's copy's own evade and the host's word of it, coming back, come within this (s) */
@@ -306,6 +310,38 @@ export class Enemy {
   private fxChar = 0;
   /** True when Bulwark's Rust WASM SoA step should steer this foe directly from the flow field this tick. */
   wasmFlowSteer = false;
+  /** Persistent slot index inside sidecar Rust `SwarmCore` SoA (-1 when unassigned). */
+  swarmSlot = -1;
+  /** True when this distant swarming foe took the zero-timer/zero-AI flow-field fast path this tick. */
+  swarmFastPath = false;
+  /** Per-frame visibility/featured/packed output bitmask written by `SwarmCore`. */
+  swarmOutFlags = 0;
+
+  get swarmScale(): number { return this.unitScale; }
+  syncSwarmYFromWasm(y: number): void { this.swarmY = y; }
+  writeSwarmFxToSlot(
+    dissolve: Float32Array,
+    frozen: Float32Array,
+    charArr: Float32Array,
+    hitArr: Float32Array,
+    actionArr: Uint8Array,
+    attackTArr: Float32Array,
+    slot: number,
+  ): void {
+    dissolve[slot] = this.fxDissolve;
+    frozen[slot] = this.fxFrozen;
+    charArr[slot] = this.fxChar;
+    hitArr[slot] = this.hitT;
+    const a = this.action;
+    if (a) {
+      const ak = a.name === 'attack' ? 1 : a.name === 'slam' ? 2 : a.name === 'throw' ? 3 : 0;
+      actionArr[slot] = ak;
+      attackTArr[slot] = ak > 0 ? Math.min(1, a.t / Math.max(0.01, a.dur)) : -1;
+    } else {
+      actionArr[slot] = 0;
+      attackTArr[slot] = -1;
+    }
+  }
 
   get legLen(): number { return this.unitLegLen; }
   get hasRig(): boolean { return this.ownModel !== null || this.rig !== null; }
@@ -783,14 +819,17 @@ export class Enemy {
   private tickAi(dt: number, t: number, frozen: boolean, dazed: boolean, allowWasmFlow: boolean): void {
     if (this.lure && (this.lure.until <= t || !lures.includes(this.lure))) this.lure = null;
     if (frozen || dazed || this.ducked > 0 || !this.pickTarget()) return;
-    if (allowWasmFlow && this.pooled && !this.action && !this.lure && G.enemies.length >= 150 && this.target !== null) {
+    if (allowWasmFlow && this.pooled && !this.action && !this.lure && this.target !== null) {
       const ai = this.def.ai;
       if (ai === 'melee' || ai === 'slam') {
-        const minRange = (this.def.range + this.target.radius + 2.0);
+        // Respect throw range (Cinder Brute 7-16 m, Barkhide Hulk 6-15 m) so slam throwers always run full AI in range.
+        const minRange = this.def.throws
+          ? Math.max(16.5, this.def.range + this.target.radius + 2.0)
+          : Math.max(12.0, this.def.range + this.target.radius + 2.0);
         const dx = this.target.pos.x - this.pos.x;
         const dz = this.target.pos.z - this.pos.z;
         if (dx * dx + dz * dz > minRange * minRange && wasmFlowMatches(this)) {
-          // Let Bulwark WASM steer directly from the matching O(1) flow field every frame outside swing reach.
+          // Let Rust WASM steer directly from the matching O(1) flow field when outside engagement / throw reach.
           this.wasmFlowSteer = true;
           this.desired.copy(this.vel);
           this.faceTo(this.target.pos.x, this.target.pos.z);
@@ -809,23 +848,66 @@ export class Enemy {
     this.cd -= dt;
   }
 
-  /** Phase 1 of the Bulwark WASM SoA tick: timers + AI decisions only (movement/collision/separation runs in WASM).
-   *  Returns `'wasm'` if this foe should be finished after `stepSwarmWasm`, `'done'` if already finished, or `'remove'` if dead. */
-  updatePreWasm(dt: number): 'wasm' | 'done' | 'remove' {
+  /** Phase 1 of the Rust WASM SoA tick: timers + AI decisions only (movement/collision/separation runs in WASM).
+   *  Returns `'wasm'` if this foe should be finished after the WASM step, `'done'` if already finished, or `'remove'` if dead. */
+  updatePreWasm(dt: number, coreFast = false): 'wasm' | 'done' | 'remove' {
     const t = G.time;
     this.wasmFlowSteer = false;
+    this.swarmFastPath = false;
     if (this.deadT >= 0) return this.updateDeath(dt) ? 'done' : 'remove';
     if (this.standIn || this.boss || this.guard || this.spawning > 0 || this.net || this.carried || this.tossed) {
       return this.update(dt) ? 'done' : 'remove';
+    }
+    // Zero-overhead fast path for healthy distant flow-steered swarming foes: Rust handles flow steering, target yaw,
+    // integration, separation, ground-Y damp, frustum culling, and direct GPU instance packing in one pass.
+    if (
+      coreFast && this.pooled && !this.rig && !this.action && !this.lure && !this.def.evade
+      && this.hitT === 0 && this.chill === 0 && this.burning === 0 && this.frozen === 0
+      && this.dazed === 0 && this.rooted === 0 && this.ducked === 0 && this.forming === 0
+      && this.weak === 0 && this.fxFrozen < 0.001 && this.fxChar === 0 && this.fxDissolve === 0
+      && (this.def.ai === 'melee' || this.def.ai === 'slam')
+    ) {
+      const target = (this.target && this.target.active && G.players.length <= 1) ? this.target : this.pickTarget();
+      if (target) {
+        const minRange = this.def.throws
+          ? Math.max(16.5, this.def.range + target.radius + 2.0)
+          : Math.max(12.0, this.def.range + target.radius + 2.0);
+        const dx = target.pos.x - this.pos.x;
+        const dz = target.pos.z - this.pos.z;
+        if (dx * dx + dz * dz > minRange * minRange && wasmFlowMatches(this)) {
+          this.wasmFlowSteer = true;
+          this.swarmFastPath = true;
+          this.cd -= dt;
+          return 'wasm';
+        }
+      }
     }
     const { frozen, dazed } = this.tickTimers(dt);
     this.tickAi(dt, t, frozen, dazed, true);
     return 'wasm';
   }
 
-  /** Phase 3 of the Bulwark WASM SoA tick: animate/pack GPU swarm instance + updateLooks after WASM moved & separated. */
-  updatePostWasm(dt: number): void {
+  /** Phase 3 of the Rust WASM SoA tick: animate/pack GPU swarm instance + updateLooks after WASM moved & separated. */
+  updatePostWasm(dt: number, coreActive = false): void {
     const t = G.time;
+    if (coreActive && this.pooled && !this.rig && !this.corpse && this.alive && this.deadT < 0 && this.spawning <= 0 && !this.tossed) {
+      const of = this.swarmOutFlags;
+      const packed = (of & SC_OUT_PACKED) !== 0;
+      const inFrustum = (of & SC_OUT_IN_VIEW) !== 0;
+      if (packed || !inFrustum) {
+        this.inSwarm = true;
+        if (this.radius >= TRAMPLES_FROM && !G.arena.room) trampleProps(this.pos.x, this.pos.z, this.radius);
+        if (inFrustum && this.hero && this.auraColor !== null) {
+          pushSwarmAura(this.pos.x, this.swarmY, this.pos.z, this.radius, t + this.phase, this.auraColor, 0.5 + Math.sin(t * 4) * 0.2);
+        }
+        if (!this.swarmFastPath || this.hero || this.life < this.maxLife) {
+          const frozen = this.frozen > 0;
+          if (!frozen) this.frozenAt = t;
+          this.updateLooks(dt, t, frozen);
+        }
+        return;
+      }
+    }
     const frozen = this.frozen > 0;
     if (this.radius >= TRAMPLES_FROM && !G.arena.room) trampleProps(this.pos.x, this.pos.z, this.radius);
     const speedK = Math.hypot(this.vel.x, this.vel.z) / Math.max(this.speed, 1e-3);
@@ -1018,6 +1100,7 @@ export class Enemy {
           this.fxChar,
           this.hitT,
           actionKind,
+          this.id,
         );
         if (this.hero && this.auraColor !== null && this.alive) {
           pushSwarmAura(this.pos.x, this.swarmY, this.pos.z, this.radius, t + this.phase, this.auraColor, 0.5 + Math.sin(t * 4) * 0.2);
@@ -1350,6 +1433,7 @@ export class Enemy {
           char,
           0,
           4,
+          this.id,
         );
         if (this.hero && this.auraColor !== null) {
           const fade = Math.max(0, 0.6 - this.deadT);
@@ -1371,6 +1455,7 @@ export class Enemy {
   get castsShadow(): boolean { return !this.training && !this.corpse?.fading && !this.goneTo; }
 
   dispose(): void {
+    releaseSwarmCoreSlot(this);
     if (this.corpse) liveCorpses = Math.max(0, liveCorpses - 1);
     removeLabel(this.bar);
     this.bar = null;
@@ -1421,19 +1506,62 @@ export function updateEnemies(dt: number): void {
   beginFoeGridBatch(list);
   beginRigPoolFrame();
   beginSwarmFrame();
-  selectFeaturedLive(list, (e) => {
-    const f = e as Enemy;
-    return f.pooled && inView(f.pos.x, f.worldY + f.height * 0.5, f.pos.z, f.height);
-  });
+  const useCore = isSwarmCoreActive();
+  setSwarmCoreFrameActive(useCore);
+  if (!useCore) {
+    selectFeaturedLive(list, (e) => {
+      const f = e as Enemy;
+      return f.pooled && inView(f.pos.x, f.worldY + f.height * 0.5, f.pos.z, f.height);
+    });
+  }
   try {
-    if (isSwarmWasmActive()) {
+    if (useCore) {
       wasmPostList.length = 0;
       wasmIntegrateSet.clear();
       for (let i = list.length - 1; i >= 0; i--) {
         const e = list[i];
         const ox = e.pos.x, oz = e.pos.z;
-        const res = e.updatePreWasm(dt);
+        const res = e.updatePreWasm(dt, true);
         if (res === 'remove') {
+          releaseSwarmCoreSlot(e);
+          if (e.pooled) e.dispose();
+          else pendingDispose.push(e);
+          list[i] = list[list.length - 1];
+          list.pop();
+          trackFoeGridRemove();
+        } else if (res === 'wasm') {
+          wasmPostList.push(e);
+          wasmIntegrateSet.add(e);
+        } else {
+          trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
+        }
+      }
+      if (_frustumAt !== G.time) {
+        _frustumAt = G.time;
+        _frustum.setFromProjectionMatrix(_pm.multiplyMatrices(G.camera.projectionMatrix, G.camera.matrixWorldInverse));
+      }
+      const { focusX, focusZ, targetLive, farStart, farEnd } = swarmFocusParams(list.length);
+      const stepRes = stepAndPackSwarmCore(
+        list, wasmIntegrateSet, dt, _frustum, focusX, focusZ, targetLive, farStart, farEnd, wasmFlowMatches,
+      );
+      if (stepRes) {
+        setFeaturedLiveIds(stepRes.featuredIds);
+        markWasmSeparated();
+      }
+      for (let i = 0; i < wasmPostList.length; i++) {
+        wasmPostList[i].updatePostWasm(dt, true);
+      }
+      wasmPostList.length = 0;
+      wasmIntegrateSet.clear();
+    } else if (isSwarmWasmActive()) {
+      wasmPostList.length = 0;
+      wasmIntegrateSet.clear();
+      for (let i = list.length - 1; i >= 0; i--) {
+        const e = list[i];
+        const ox = e.pos.x, oz = e.pos.z;
+        const res = e.updatePreWasm(dt, false);
+        if (res === 'remove') {
+          releaseSwarmCoreSlot(e);
           if (e.pooled) e.dispose();
           else pendingDispose.push(e);
           list[i] = list[list.length - 1];
@@ -1449,7 +1577,7 @@ export function updateEnemies(dt: number): void {
       // Single Bulwark WASM SoA call: flow steering + velocity integration + obstacle/wall resolve + spatial-hash separation.
       stepSwarmWasm(list, wasmIntegrateSet, dt);
       for (let i = 0; i < wasmPostList.length; i++) {
-        wasmPostList[i].updatePostWasm(dt);
+        wasmPostList[i].updatePostWasm(dt, false);
       }
       wasmPostList.length = 0;
       wasmIntegrateSet.clear();
@@ -1486,4 +1614,5 @@ export function clearEnemies(): void {
   liveCorpses = 0;
   clearFoeGrid();
   clearSwarm();
+  clearSwarmCore();
 }

@@ -16,9 +16,16 @@ import type { CrowdBody } from './crowd';
 import type { LegIK } from './ik';
 import { additive, type KitLooks } from '../../core/materials';
 import { mapMeanLinear } from '../../core/textures';
+import {
+  isSwarmCoreActive, isSwarmCoreFrameActive, pushSwarmCoreInstance, registerSwarmCoreKind,
+  setSwarmCoreKindFarEnabled, swarmCoreFarCount, swarmCoreFarView, swarmCoreMidCount, swarmCoreMidView,
+} from '../swarmCoreBridge';
 
 /** Maximum simultaneous live pooled skeletal rigs for closest visible swarm foes (rest draw via GPU pose bank). */
-export const MAX_LIVE_RIGS = 24;
+export const MAX_LIVE_RIGS = 16;
+/** Fixed dithered transition band (metres from focus) between mid (`swarm`) and 1-bone far (`swarmFar`) GPU tiers. */
+const FAR_START = 14;
+const FAR_END = 24;
 
 /** Set of enemy IDs allowed to hold a live pooled CPU `LegIK` rig this frame (closest `MAX_LIVE_RIGS` visible foes). */
 const featuredLive = new Set<number>();
@@ -27,8 +34,14 @@ const topIds = new Int32Array(128);
 const topD2 = new Float32Array(128);
 let frameFocusX = 0;
 let frameFocusZ = 0;
-let frameFarDist2 = 256;
+let frameFarStart = FAR_START;
+let frameFarEnd = FAR_END;
 const _slope = { x: 0, z: 0 };
+
+/** Deterministic [0, 1) hash per enemy ID for smooth, flicker-free stochastic LOD blending across `[farStart..farEnd]`. */
+function lodHash(id: number): number {
+  return ((Math.imul(id, 2654435761) >>> 8) & 0xffffff) * (1 / 16777216);
+}
 
 /** Selects at most `MAX_LIVE_RIGS` closest visible alive non-boss foes to the player/camera focus for live `LegIK`;
  *  every other pooled foe renders through the single-draw GPU pose-banked swarm batch. Uses ~15% distance hysteresis
@@ -40,9 +53,7 @@ export function selectFeaturedLive(
   prevFeatured.clear();
   for (const id of featuredLive) prevFeatured.add(id);
   featuredLive.clear();
-  // Adaptive live-rig cap: full 24 close-up rigs in normal waves, tapering under massive crowds to save full-res tris & shadows.
-  const targetLive = enemies.length >= 250 ? 10 : enemies.length >= 120 ? 16 : MAX_LIVE_RIGS;
-  const cap = Math.min(targetLive, topIds.length);
+  const cap = Math.min(MAX_LIVE_RIGS, topIds.length);
   if (cap === 0) return;
 
   const cam = G.camera.position;
@@ -51,8 +62,8 @@ export function selectFeaturedLive(
   const focusZ = G.player ? G.player.pos.z * 0.65 + cam.z * 0.35 : cam.z;
   frameFocusX = focusX;
   frameFocusZ = focusZ;
-  // Route distant swarm foes (>16 m, tightening to >9 m at 400+ foes) onto the ultra-coarse 1-bone far tier.
-  frameFarDist2 = enemies.length >= 400 ? 81 : 256;
+  frameFarStart = FAR_START;
+  frameFarEnd = FAR_END;
 
   let k = 0;
   let worstIdx = 0;
@@ -84,6 +95,32 @@ export function selectFeaturedLive(
 
 export function isFeaturedLive(id: number): boolean {
   return featuredLive.has(id);
+}
+
+/** Updates focus/LOD parameters and returns them for the fused Rust `SwarmCore` step. */
+export function swarmFocusParams(_enemyCount: number): {
+  focusX: number;
+  focusZ: number;
+  targetLive: number;
+  farStart: number;
+  farEnd: number;
+} {
+  const cam = G.camera.position;
+  const focusX = G.player ? G.player.pos.x * 0.65 + cam.x * 0.35 : cam.x;
+  const focusZ = G.player ? G.player.pos.z * 0.65 + cam.z * 0.35 : cam.z;
+  frameFocusX = focusX;
+  frameFocusZ = focusZ;
+  frameFarStart = FAR_START;
+  frameFarEnd = FAR_END;
+  return { focusX, focusZ, targetLive: Math.min(MAX_LIVE_RIGS, topIds.length), farStart: FAR_START, farEnd: FAR_END };
+}
+
+/** Replaces the frame's featured live rig IDs directly from `SwarmCore`'s Rust top-K selection (O(K)). */
+export function setFeaturedLiveIds(ids: Uint32Array): void {
+  prevFeatured.clear();
+  for (const id of featuredLive) prevFeatured.add(id);
+  featuredLive.clear();
+  for (let i = 0; i < ids.length; i++) featuredLive.add(ids[i]);
 }
 
 const IDLE_FRAMES = 8;
@@ -134,6 +171,8 @@ interface SwarmKind {
   farBuf: Float32Array;
   farCapacity: number;
   farCount: number;
+  bankData: Float32Array;
+  coreKindId: number;
 }
 
 const kinds = new Map<string, SwarmKind | null>();
@@ -422,18 +461,31 @@ function refreshKindPalette(kind: SwarmKind): void {
 function trySimplifyTier(kind: SwarmKind, far: boolean): void {
   if ((far ? kind.farSimplified : kind.simplified) || !kind.rawVerts) return;
   const n = kind.srcGeos.length;
-  const use = far ? 'swarmFar' : 'swarm';
   let allSettled = true;
   let totalIndices = 0;
   const perSlot: (Uint32Array | Attribute)[] = [];
   for (let s = 0; s < n; s++) {
     const g = kind.srcGeos[s];
-    const coarse = far ? swarmFarFoeIndex(g) : swarmFoeIndex(g);
-    if (!coarse && !detailSettled(g, use)) {
+    const pal = kind.palette[s];
+    const isEmissive = pal !== undefined && (pal.emissiveR + pal.emissiveG + pal.emissiveB) > 0.05;
+    const rawTris = (g.index ? g.index.count : (g.attributes.position as Attribute).count) / 3;
+    const mult = kind.slotDoubleSided[s] ? 2 : 1;
+
+    // Small emissive parts (eyes, runes, tiny glowcaps) keep full geometry at both tiers so glow never drops out.
+    if (isEmissive && rawTris <= 160 && g.index) {
+      perSlot.push(g.index);
+      totalIndices += g.index.count * mult;
+      continue;
+    }
+
+    // Emissive slots and small high-contrast accents (stones, tusks, glowcaps) stay on mid (`swarm`) even in the far
+    // tier so distant foes never lose their glow or silhouette identity compared to mid foes.
+    const slotUse = (far && !isEmissive && rawTris >= 320) ? 'swarmFar' : 'swarm';
+    const coarse = slotUse === 'swarmFar' ? swarmFarFoeIndex(g) : swarmFoeIndex(g);
+    if (!coarse && !detailSettled(g, slotUse)) {
       allSettled = false;
       break;
     }
-    const mult = kind.slotDoubleSided[s] ? 2 : 1;
     if (coarse) {
       perSlot.push(coarse);
       totalIndices += coarse.length * mult;
@@ -474,6 +526,7 @@ function trySimplifyTier(kind: SwarmKind, far: boolean): void {
     kind.farGeo = farGeo;
     kind.farMesh.geometry = farGeo;
     kind.farSimplified = true;
+    if (kind.coreKindId >= 0) setSwarmCoreKindFarEnabled(kind.coreKindId, true);
   } else {
     compactSwarmGeometry(kind.geo, kind.rawVerts, merged, false);
     kind.simplified = true;
@@ -574,8 +627,8 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
   const palette: SwarmPaletteEntry[] = [];
   const srcMats: LitMaterial[] = [];
   let paletteReady = true;
-  let rim: typeof _rimZero | LitMaterial['color'] = _rimZero;
-  let nearGlow = 1;
+  let rimR = 0, rimG = 0, rimB = 0, rimWeight = 0;
+  let nearGlow = 0;
   for (let s = 0; s < slotCount; s++) {
     const m = meshes[s].material as LitMaterial;
     srcMats.push(m);
@@ -583,14 +636,24 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
     if (!resolved) paletteReady = false;
     palette.push(entry);
     const kit = (m as { kitLooks?: KitLooks }).kitLooks;
-    if (kit && rim === _rimZero) {
+    const g = geometries[s];
+    const w = g.index ? g.index.count : (g.attributes.position as Attribute).count;
+    rimWeight += w;
+    if (kit) {
       const rv = kit.rim.value;
       if (rv.r + rv.g + rv.b > 0) {
-        rim = rv;
-        nearGlow = kit.near.value;
+        rimR += rv.r * w;
+        rimG += rv.g * w;
+        rimB += rv.b * w;
+      }
+      if ((entry.emissiveR + entry.emissiveG + entry.emissiveB) > 0.05 && kit.near.value > 0) {
+        nearGlow = 1;
       }
     }
   }
+  const rim = rimWeight > 0 && (rimR + rimG + rimB) > 0
+    ? new Vec3(rimR / rimWeight, rimG / rimWeight, rimB / rimWeight)
+    : _rimZero;
 
   const srcGeos = geometries.slice(0, slotCount);
   const slotDoubleSided: boolean[] = [];
@@ -602,7 +665,9 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
   const mat = new LitMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0 });
   const farMat = new LitMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0 });
   const farBuf = new Float32Array(bankFloats + initialCap * 16);
-  farBuf.set(buf.subarray(0, bankFloats));
+  const bankData = buf.slice(0, bankFloats);
+  farBuf.set(bankData);
+  const coreKindId = isSwarmCoreActive() ? registerSwarmCoreKind(type, bankData, false) : -1;
 
   const kind: SwarmKind = {
     name: type,
@@ -631,6 +696,8 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
     farBuf,
     farCapacity: initialCap,
     farCount: 0,
+    bankData,
+    coreKindId,
   };
 
   attachSwarmLook(mat, {
@@ -640,7 +707,13 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
     rim,
     palette,
     paletteVersion: () => kind.paletteVersion,
-    list: () => kind.buf.subarray(0, kind.bankFloats + kind.count * 16),
+    list: () => {
+      if (isSwarmCoreFrameActive() && kind.coreKindId >= 0) {
+        const view = swarmCoreMidView(kind.coreKindId, kind.bankFloats);
+        if (view) return view;
+      }
+      return kind.buf.subarray(0, kind.bankFloats + kind.count * 16);
+    },
   });
   attachSwarmLook(farMat, {
     bankMatRows,
@@ -649,7 +722,13 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
     rim,
     palette,
     paletteVersion: () => kind.paletteVersion,
-    list: () => kind.farBuf.subarray(0, kind.bankFloats + kind.farCount * 16),
+    list: () => {
+      if (isSwarmCoreFrameActive() && kind.coreKindId >= 0) {
+        const view = swarmCoreFarView(kind.coreKindId, kind.bankFloats);
+        if (view) return view;
+      }
+      return kind.farBuf.subarray(0, kind.bankFloats + kind.farCount * 16);
+    },
   });
 
   const mesh = new Mesh(geo, mat);
@@ -689,10 +768,13 @@ export function swarmWarmMeshes(type: string): Node[] {
 
 /** Resets per-frame active counts for all baked swarm kinds and instanced elite auras. */
 export function beginSwarmFrame(): void {
+  const coreReady = isSwarmCoreActive();
   for (const kind of kinds.values()) {
-    if (kind) {
-      kind.count = 0;
-      kind.farCount = 0;
+    if (!kind) continue;
+    kind.count = 0;
+    kind.farCount = 0;
+    if (coreReady && kind.coreKindId < 0) {
+      kind.coreKindId = registerSwarmCoreKind(kind.name, kind.bankData, kind.farSimplified);
     }
   }
   auraCount = 0;
@@ -739,38 +821,23 @@ export function pushSwarmFoe(
   char: number,
   hit: number,
   actionKind = 1,
+  enemyId = 0,
 ): void {
   const kind = kinds.get(type);
   if (!kind) return;
 
   const dx = x - frameFocusX;
   const dz = z - frameFocusZ;
-  const useFar = kind.farSimplified && dx * dx + dz * dz > frameFarDist2;
-
-  let b: Float32Array;
-  let o: number;
-  if (useFar) {
-    if (kind.farCount >= kind.farCapacity) {
-      const nextCap = kind.farCapacity * 2;
-      const nextBuf = new Float32Array(kind.bankFloats + nextCap * 16);
-      nextBuf.set(kind.farBuf);
-      kind.farBuf = nextBuf;
-      kind.farCapacity = nextCap;
+  let useFar = false;
+  if (kind.farSimplified) {
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= frameFarEnd * frameFarEnd) {
+      useFar = true;
+    } else if (d2 > frameFarStart * frameFarStart) {
+      const t = (Math.sqrt(d2) - frameFarStart) / Math.max(0.01, frameFarEnd - frameFarStart);
+      const s = t * t * (3 - 2 * t);
+      useFar = lodHash(enemyId) < s;
     }
-    b = kind.farBuf;
-    o = kind.bankFloats + kind.farCount * 16;
-    kind.farCount++;
-  } else {
-    if (kind.count >= kind.capacity) {
-      const nextCap = kind.capacity * 2;
-      const nextBuf = new Float32Array(kind.bankFloats + nextCap * 16);
-      nextBuf.set(kind.buf);
-      kind.buf = nextBuf;
-      kind.capacity = nextCap;
-    }
-    b = kind.buf;
-    o = kind.bankFloats + kind.count * 16;
-    kind.count++;
   }
 
   let rowA: number, rowB: number, blendW: number;
@@ -804,6 +871,40 @@ export function pushSwarmFoe(
   // O(1) lookup of prebaked static terrain gradient (zero per-frame finite-difference groundHeight probes).
   groundSlope(x, z, _slope);
 
+  if (isSwarmCoreFrameActive() && kind.coreKindId >= 0) {
+    pushSwarmCoreInstance(
+      kind.coreKindId, useFar, x, y, z, yaw, scale, rowA, rowB, blendW,
+      dissolve, frozen, char, hit, _slope.x, _slope.z,
+    );
+    return;
+  }
+
+  let b: Float32Array;
+  let o: number;
+  if (useFar) {
+    if (kind.farCount >= kind.farCapacity) {
+      const nextCap = kind.farCapacity * 2;
+      const nextBuf = new Float32Array(kind.bankFloats + nextCap * 16);
+      nextBuf.set(kind.farBuf);
+      kind.farBuf = nextBuf;
+      kind.farCapacity = nextCap;
+    }
+    b = kind.farBuf;
+    o = kind.bankFloats + kind.farCount * 16;
+    kind.farCount++;
+  } else {
+    if (kind.count >= kind.capacity) {
+      const nextCap = kind.capacity * 2;
+      const nextBuf = new Float32Array(kind.bankFloats + nextCap * 16);
+      nextBuf.set(kind.buf);
+      kind.buf = nextBuf;
+      kind.capacity = nextCap;
+    }
+    b = kind.buf;
+    o = kind.bankFloats + kind.count * 16;
+    kind.count++;
+  }
+
   b[o] = x;
   b[o + 1] = y;
   b[o + 2] = z;
@@ -825,14 +926,22 @@ export function pushSwarmFoe(
 /** Finalizes GPU instance counts, visibility, and async mesh simplification for every swarm kind. */
 export function endSwarmFrame(): void {
   if (holder && holder.parent !== G.scene) G.scene.add(holder);
+  const coreFrame = isSwarmCoreFrameActive();
   for (const kind of kinds.values()) {
     if (!kind) continue;
     if (!kind.paletteReady) refreshKindPalette(kind);
     if (!kind.simplified || !kind.farSimplified) trySimplifyKind(kind);
-    kind.geo.instanceCount = kind.count;
-    kind.mesh.visible = kind.count > 0;
-    kind.farGeo.instanceCount = kind.farCount;
-    kind.farMesh.visible = kind.farCount > 0;
+    const midCount = coreFrame && kind.coreKindId >= 0 ? swarmCoreMidCount(kind.coreKindId) : kind.count;
+    const farCount = coreFrame && kind.coreKindId >= 0 ? swarmCoreFarCount(kind.coreKindId) : kind.farCount;
+    kind.geo.instanceCount = midCount;
+    kind.mesh.visible = midCount > 0;
+    // Only write farGeo.instanceCount once farSimplified has replaced the initial shared `geo` alias.
+    if (kind.farSimplified && kind.farGeo !== kind.geo) {
+      kind.farGeo.instanceCount = farCount;
+      kind.farMesh.visible = farCount > 0;
+    } else {
+      kind.farMesh.visible = false;
+    }
   }
   if (auraMesh) {
     auraMesh.count = auraCount;

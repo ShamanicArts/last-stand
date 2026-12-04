@@ -26,10 +26,10 @@ const DETAIL: Record<Use, Detail> = {
   foe: { share: 0.25, error: 0.02, sloppy: 0.04 },
   // (a foe's shadow caster: depth-only in the sun shadow map, softened over texels)
   foeShadow: { share: 0.2, error: 0.025, sloppy: 0.05 },
-  // (GPU-instanced swarm mid LOD: nearby swarm foes right outside live rigs)
-  swarm: { share: 0.08, error: 0.045, sloppy: 0.065 },
-  // (GPU-instanced swarm far LOD: ultra-coarse silhouette for distant / dense 400-4000+ crowds)
-  swarmFar: { share: 0.03, error: 0.12, sloppy: 0.16 },
+  // (GPU-instanced swarm mid LOD: nearby swarm foes right outside live rigs — preserves moss strands & fine silhouette)
+  swarm: { share: 0.16, error: 0.025, sloppy: 0.04 },
+  // (GPU-instanced swarm far LOD: clean 1-bone silhouette for distant crowds; emissive/small accent slots stay on mid)
+  swarmFar: { share: 0.055, error: 0.065, sloppy: 0.09 },
 };
 /** the fewest triangles worth simplifying */
 const WORTH = 60;

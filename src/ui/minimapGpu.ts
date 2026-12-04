@@ -154,18 +154,23 @@ interface ArrowSlot {
 
 const quantHalf = (v: number): number => Math.round(v * 2) * 0.5;
 const quantQuarter = (v: number): number => Math.round(v * 4) * 0.25;
-/** 64×64 screen-space cell bitset (~3px cells on the minimap) to deduplicate stacked normal enemy blips in dense crowds. */
-const DOT_GRID = 64;
-const dotSeen = new Uint32Array((DOT_GRID * DOT_GRID) >> 5);
+/** Pixel-pitch bitset (~1 px cells on the 200 px minimap) to skip exact duplicate overdraw while preserving crisp round dots. */
+const DOT_GRID = 192;
+const dotSeen = new Uint32Array((DOT_GRID * DOT_GRID + 31) >> 5);
+/** Reusable scratch coordinates for normal enemy blips painted onto the single swarm overlay panel. */
+const swarmDotXY = new Float32Array(DOT_GRID * DOT_GRID * 2);
 
 /** Manages GPU-native minimap layers inside a `column.map` panel. */
 export class MinimapGpu {
+  private readonly swarmDots: Panel;
   private readonly enemyLayer: Panel;
   private readonly markLayer: Panel;
   private readonly playerLayer: Panel;
 
   private readonly enemyPool: DotSlot[] = [];
   private enemyUsed = 0;
+  private swarmDotGen = 0;
+  private swarmDotShown = false;
   private lastEnemyAt = -1;
   private lastEnemyInRun = false;
   private lastEnemyYaw = Number.NaN;
@@ -186,6 +191,8 @@ export class MinimapGpu {
   private lastBgAt = -1;
 
   constructor(map: Panel) {
+    this.swarmDots = new Panel(map, { position: 'absolute', inset: 0 });
+    this.swarmDots.show(false);
     this.enemyLayer = new Panel(map, { position: 'absolute', inset: 0 });
     this.markLayer = new Panel(map, { position: 'absolute', inset: 0 });
     this.playerLayer = new Panel(map, { position: 'absolute', inset: 0 });
@@ -287,21 +294,22 @@ export class MinimapGpu {
   private syncEnemies(inRun: boolean, S: number, toPanel: number, half: number, cos: number, sin: number): void {
     let used = 0;
     if (inRun) {
-      const dedup = G.enemies.length > 80;
-      const cellScale = dedup ? (DOT_GRID - 1) / Math.max(1, half * 2) : 0;
-      if (dedup) dotSeen.fill(0);
+      const side = half * 2;
+      const cellScale = (DOT_GRID - 1) / Math.max(1, side);
+      const normR = 2.2 * toPanel;
+      const normMaxR2 = (half - normR) * (half - normR);
+      dotSeen.fill(0);
+      let dotCount = 0;
       for (const e of G.enemies) {
         if (!e.alive || e.ally) continue;
         const mx = e.pos.x * S;
         const mz = e.pos.z * S;
         const dx = (mx * cos - mz * sin) * toPanel;
         const dy = (mx * sin + mz * cos) * toPanel;
-        const r = (e.boss ? 5 : e.hero ? 3.5 : 2.2) * toPanel;
-        const maxR = half - r;
-        if (dx * dx + dy * dy > maxR * maxR) continue;
-        const px = half + dx;
-        const py = half + dy;
-        if (dedup && !e.boss && !e.hero) {
+        if (!e.boss && !e.hero) {
+          if (dx * dx + dy * dy > normMaxR2) continue;
+          const px = half + dx;
+          const py = half + dy;
           const gx = Math.max(0, Math.min(DOT_GRID - 1, (px * cellScale) | 0));
           const gy = Math.max(0, Math.min(DOT_GRID - 1, (py * cellScale) | 0));
           const bit = gy * DOT_GRID + gx;
@@ -309,10 +317,40 @@ export class MinimapGpu {
           const mask = 1 << (bit & 31);
           if ((dotSeen[word] & mask) !== 0) continue;
           dotSeen[word] |= mask;
+          const o = dotCount * 2;
+          swarmDotXY[o] = px;
+          swarmDotXY[o + 1] = py;
+          dotCount++;
+        } else {
+          const r = (e.boss ? 5 : 3.5) * toPanel;
+          const maxR = half - r;
+          if (dx * dx + dy * dy > maxR * maxR) continue;
+          this.placeDot(used++, half + dx, half + dy, r * 2, e.boss ? '#c070ff' : '#ffb040');
         }
-        const color = e.boss ? '#c070ff' : e.hero ? '#ffb040' : '#ff3a30';
-        this.placeDot(used++, px, py, r * 2, color);
       }
+      if (dotCount > 0) {
+        if (!this.swarmDotShown) { this.swarmDots.show(true); this.swarmDotShown = true; }
+        const count = dotCount;
+        const radius = normR;
+        const tau = Math.PI * 2;
+        this.swarmDots.picture(`mm-sw|${++this.swarmDotGen}`, side, side, (c) => {
+          c.fillStyle = '#ff3a30';
+          c.beginPath();
+          for (let i = 0; i < count; i++) {
+            const x = swarmDotXY[i * 2];
+            const y = swarmDotXY[i * 2 + 1];
+            c.moveTo(x + radius, y);
+            c.arc(x, y, radius, 0, tau);
+          }
+          c.fill();
+        });
+      } else if (this.swarmDotShown) {
+        this.swarmDots.show(false);
+        this.swarmDotShown = false;
+      }
+    } else if (this.swarmDotShown) {
+      this.swarmDots.show(false);
+      this.swarmDotShown = false;
     }
     for (let i = used; i < this.enemyUsed; i++) this.enemyPool[i].panel.show(false);
     this.enemyUsed = used;

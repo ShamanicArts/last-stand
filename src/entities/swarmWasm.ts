@@ -64,6 +64,9 @@ export function wasmFlowMatches(e: Enemy): boolean {
 
 /** Game timestamp when Rust WASM already ran pairwise separation (lets `separateEnemies` skip duplicate JS work). */
 let wasmSeparatedAt = -1;
+export function markWasmSeparated(): void {
+  wasmSeparatedAt = G.time;
+}
 export function wasmSeparatedThisTick(): boolean {
   return wasmSeparatedAt === G.time;
 }
