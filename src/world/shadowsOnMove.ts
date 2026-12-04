@@ -59,7 +59,7 @@ function placesOf(object: Node, into: number[]): void {
 function moversNow(): number[] {
   const places: number[] = [];
   for (const player of G.players) placesOf(player.obj, places);
-  for (const enemy of G.enemies) placesOf(enemy.obj, places);
+  for (const enemy of G.enemies) if (enemy.hasRig) placesOf(enemy.obj, places);
   for (const mover of shadowMovers()) placesOf(mover, places);
   return places;
 }
@@ -115,7 +115,7 @@ const marked = new Map<Node, number[]>();
 
 /** Every drawn part over the kept maps, each with its place (a skinned one by its bones'). */
 function eachPart(take: (part: Node, places: number[]) => void): void {
-  const roots = [...G.players.map((player) => player.obj), ...G.enemies.map((enemy) => enemy.obj), ...shadowMovers()];
+  const roots = [...G.players.map((player) => player.obj), ...G.enemies.filter((enemy) => enemy.hasRig).map((enemy) => enemy.obj), ...shadowMovers()];
   for (const root of roots) {
     root.traverse((part) => {
       if (!part.visible || !(part as Mesh).isMesh) return;

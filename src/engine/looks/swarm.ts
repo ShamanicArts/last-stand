@@ -49,12 +49,13 @@ fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {
   let inst = bones[list + bankRows + instance];
 
   let pos = inst[0].xyz;
-  let yaw = inst[0].w;
+  let cy = inst[0].w;
   let scale = inst[1].x;
   let rowA = u32(inst[1].y + 0.5);
   let rowB = u32(inst[1].z + 0.5);
   let blendW = inst[1].w;
   let slope = inst[3].xy;
+  let sy = inst[3].z;
 
   // 2-bone indices and normalized weights packed into vertex color (material.vertexColors = false).
   let skin = (*v).color;
@@ -83,8 +84,6 @@ fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {
   let sn = n + 2.0 * cross(qv, cross(qv, n) + qw * n);
   let sp = p + 2.0 * cross(qv, cross(qv, p) + qw * p) + 2.0 * (qw * qd.xyz - qd.w * qv + cross(qv, qd.xyz));
 
-  let cy = cos(yaw);
-  let sy = sin(yaw);
   let rx = (sp.x * cy + sp.z * sy) * scale;
   let rz = (-sp.x * sy + sp.z * cy) * scale;
   let ry = sp.y * scale;
@@ -148,19 +147,24 @@ export interface SwarmLookConfig {
   nearGlow: number;
   rim: Color | Vec3;
   palette: readonly SwarmPaletteEntry[];
+  paletteVersion: () => number;
   list: () => Float32Array;
 }
 
-/** Attaches the single-draw GPU pose-banked swarm look (static metadata, zero per-frame material re-describes). */
+/** Attaches the single-draw GPU pose-banked swarm look (only re-describes if a deferred PBR map mean arrives). */
 export function attachSwarmLook(material: LitMaterial, cfg: SwarmLookConfig): RustLook {
   const numbersUsed = 8 + Math.min(cfg.palette.length, SWARM_MAX_SLOTS) * 8;
+  let lastVersion = cfg.paletteVersion();
   const look: RustLook = {
     shader: SWARM_SHADER,
     casts: false,
     static: true,
     numbersUsed,
     moved() {
-      return false;
+      const v = cfg.paletteVersion();
+      if (v === lastVersion) return false;
+      lastVersion = v;
+      return true;
     },
     numbers(out) {
       out[0] = cfg.bankMatRows;

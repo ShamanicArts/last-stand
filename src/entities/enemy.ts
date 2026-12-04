@@ -265,7 +265,7 @@ export class Enemy {
    *  body following over `DUCK.down` (a Lancewood Shot crosses 7 m in five frames, and met the body half down);
    *  null while it isn't. */
   get duckedTop(): number | null {
-    return this.ducked > 0 ? this.obj.position.y + this.sunk + (this.def.evade?.top ?? this.height) : null;
+    return this.ducked > 0 ? this.worldY + this.sunk + (this.def.evade?.top ?? this.height) : null;
   }
   /** blinked: seconds left forming again where it went (its body's dissolve running back) */
   forming = 0;
@@ -299,6 +299,8 @@ export class Enemy {
   private readonly unitSize: number;
   private readonly unitScale: number;
   private readonly unitLegLen: number;
+  /** Precomputed stride gait multiplier (`gaitRate(speed, legLen) * def.gait / 2.3`), avoiding per-frame recomputation. */
+  readonly baseGait: number;
   private fxFrozen = 0;
   private fxDissolve = 0;
   private fxChar = 0;
@@ -307,7 +309,12 @@ export class Enemy {
 
   get legLen(): number { return this.unitLegLen; }
   get hasRig(): boolean { return this.ownModel !== null || this.rig !== null; }
-  get worldY(): number { return this.inSwarm || !this.hasRig ? this.swarmY : this.obj.position.y; }
+  get worldY(): number {
+    if (this.inSwarm) return this.swarmY;
+    if (this.ownObj) return this.ownObj.position.y;
+    if (this.rig) return this.rig.obj.position.y;
+    return this.swarmY;
+  }
   get crowdMember(): { readonly model: Model; readonly castsShadow: boolean } { return this.rig ? this.rig.crowdBody : this; }
   get model(): Model { return this.ownModel ?? this.rig?.model ?? this.tplModel!; }
   get obj(): Node {
@@ -434,6 +441,7 @@ export class Enemy {
       this.tplModel = tpl.model;
       this.unitScale = tpl.baseScale * size;
       this.unitLegLen = tpl.legLen * size;
+      this.baseGait = gaitRate(this.speed, this.unitLegLen) * (def.gait ?? 2.3) / 2.3;
       this.height = tpl.height * size;
       this.reach = size === 1 ? tpl.reach : {
         top: tpl.reach.top * size,
@@ -457,6 +465,7 @@ export class Enemy {
     this.ownObj = obj;
     this.unitScale = (model.root.scale.x || 1) * size;
     this.unitLegLen = legLength(model) * size;
+    this.baseGait = gaitRate(this.speed, this.unitLegLen) * (def.gait ?? 2.3) / 2.3;
     // The rising branch skips updateLooks: set the projection before its first crowd row or draw.
     if (this.training && !def.dummy) {
       this.applyProjection();
@@ -505,7 +514,7 @@ export class Enemy {
     // (an encounter's guard's bar shows from its rise, its name over it, and isn't hidden behind props: from play,
     // "Bells need a health bar", to see from the main boss how close each is to falling)
     this.bar = anchorLabel(ORDER.bar, () => (this.alive && !this.spawning && !this.barSuppressed && (this.hero || this.guard || this.life < this.maxLife)
-      ? { x: this.pos.x, y: (this.inSwarm ? this.swarmY : this.obj.position.y) + this.height + 0.35, z: this.pos.z } : null), false, !this.guard);
+      ? { x: this.pos.x, y: this.worldY + this.height + 0.35, z: this.pos.z } : null), false, !this.guard);
     this.barComposed = null;
   }
 
@@ -774,20 +783,21 @@ export class Enemy {
   private tickAi(dt: number, t: number, frozen: boolean, dazed: boolean, allowWasmFlow: boolean): void {
     if (this.lure && (this.lure.until <= t || !lures.includes(this.lure))) this.lure = null;
     if (frozen || dazed || this.ducked > 0 || !this.pickTarget()) return;
-    if (allowWasmFlow) {
-      const farDist2 = this.def.ai === 'melee' ? 144 : this.def.ai === 'slam' ? 256 : 0;
-      const farSwarmer = farDist2 > 0 && this.pooled && !this.action && !this.lure
-        && G.enemies.length >= 150 && this.target !== null
-        && (this.target.pos.x - this.pos.x) ** 2 + (this.target.pos.z - this.pos.z) ** 2 > farDist2;
-      if (farSwarmer && ((this.id + swarmFrameNum) & 1) === 1 && wasmFlowMatches(this)) {
-        // Let Bulwark WASM steer directly from the matching flow field in O(1); seed current velocity as fallback
-        // so an empty/rebuilding flow cell never brakes a moving foe toward zero.
-        this.wasmFlowSteer = true;
-        this.desired.copy(this.vel);
-        this.faceTo(this.target!.pos.x, this.target!.pos.z);
-        this.tickAction(dt);
-        this.cd -= dt;
-        return;
+    if (allowWasmFlow && this.pooled && !this.action && !this.lure && G.enemies.length >= 150 && this.target !== null) {
+      const ai = this.def.ai;
+      if (ai === 'melee' || ai === 'slam') {
+        const minRange = (this.def.range + this.target.radius + 2.0);
+        const dx = this.target.pos.x - this.pos.x;
+        const dz = this.target.pos.z - this.pos.z;
+        if (dx * dx + dz * dz > minRange * minRange && wasmFlowMatches(this)) {
+          // Let Bulwark WASM steer directly from the matching O(1) flow field every frame outside swing reach.
+          this.wasmFlowSteer = true;
+          this.desired.copy(this.vel);
+          this.faceTo(this.target.pos.x, this.target.pos.z);
+          this.tickAction(dt);
+          this.cd -= dt;
+          return;
+        }
       }
     }
     if (this.lure && !this.def.ignoresLures) {
@@ -1352,7 +1362,7 @@ export class Enemy {
     if (this.rig) this.rig.crowdBody.casts = !this.corpse!.fading;
     if (keep && this.pooled && this.hero && this.auraColor !== null) {
       const op = Math.max(0, 0.6 - this.corpse!.t);
-      if (op > 0.01) pushSwarmAura(this.pos.x, this.obj.position.y, this.pos.z, this.radius, G.time + this.phase, this.auraColor, op);
+      if (op > 0.01) pushSwarmAura(this.pos.x, this.worldY, this.pos.z, this.radius, G.time + this.phase, this.auraColor, op);
     }
     return keep;
   }

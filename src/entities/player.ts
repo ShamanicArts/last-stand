@@ -1614,7 +1614,7 @@ export class Player {
       if (d < bd) { bd = d; best = e; }
     }
     _lookFrom.set(this.pos.x, this.obj.position.y, this.pos.z);
-    const at = best ? _lookAt.set(best.pos.x, best.obj.position.y + best.height * 0.6, best.pos.z) : null;
+    const at = best ? _lookAt.set(best.pos.x, best.worldY + best.height * 0.6, best.pos.z) : null;
     look.update(dt, _lookFrom, this.facing, at, weight, idle && !this.sitting.staged);
   }
 
@@ -1654,7 +1654,7 @@ export class Player {
     }
     if (!best) return null;
     _struck.x = best.pos.x; _struck.z = best.pos.z; _struck.r = best.radius;
-    _struck.top = best.obj.position.y + best.height * STRUCK_TOP;
+    _struck.top = best.worldY + best.height * STRUCK_TOP;
     return _struck;
   }
 

@@ -62,6 +62,12 @@ const make = ([name, args]: Job): PBRData => (RECIPES[name] as (...a: unknown[])
  *  (`albedoPixels`) */
 const PAINTED_FROM = new Set([recipeKey('steel', [])]);
 const albedos = new Map<string, ImageData>();
+/** Mean linear RGB of each procedural PBR albedo canvas (computed once from CPU pixels, zero GPU readback). */
+const meanAlbedo = new WeakMap<HTMLCanvasElement, readonly [number, number, number]>();
+
+function srgbToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
 
 /** `maps` (`key`'s) painted with `d` (sized to it: a map asked for before it was made is handed out blank) */
 function paint(maps: PBRCanvases, d: PBRData, key: string): void {
@@ -70,7 +76,24 @@ function paint(maps: PBRCanvases, d: PBRData, key: string): void {
     c.width = d.size; c.height = h;
     ctx2d(c).putImageData(new ImageData(data, d.size, h), 0, 0);
   }
+  const pixels = d.albedo.length >> 2;
+  const stride = Math.max(1, pixels >> 8);
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let p = 0; p < pixels; p += stride) {
+    const o = p << 2;
+    r += srgbToLinear(d.albedo[o] * (1 / 255));
+    g += srgbToLinear(d.albedo[o + 1] * (1 / 255));
+    b += srgbToLinear(d.albedo[o + 2] * (1 / 255));
+    n++;
+  }
+  if (n > 0) meanAlbedo.set(maps.albedo, [r / n, g / n, b / n]);
   if (PAINTED_FROM.has(key)) albedos.set(key, new ImageData(d.albedo, d.size, h));
+}
+
+/** Mean linear RGB of a procedural PBR albedo `Texture`, or null if unavailable / not yet arrived. */
+export function mapMeanLinear(tex: Texture | null | undefined): readonly [number, number, number] | null {
+  if (!tex?.image) return null;
+  return meanAlbedo.get(tex.image as HTMLCanvasElement) ?? null;
 }
 
 /** `maps`' albedo's pixels: as its map came where the page paints from it (`PAINTED_FROM`), not read back from

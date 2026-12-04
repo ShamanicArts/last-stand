@@ -27,6 +27,9 @@ export interface Relief {
   cell: number;
   n: number;
   heights: Float32Array;
+  /** Prebaked static surface gradients (clamped to ±0.6) for O(1) GPU swarm foot-slope conformity. */
+  slopeX?: Float32Array;
+  slopeZ?: Float32Array;
   /** false: no dais in the middle (the village's square is level with its lanes; its floor is its relief alone) */
   dais?: boolean;
 }
@@ -63,7 +66,35 @@ export function tubesRelief(tubes: [number, number, number, number][][], half: n
   for (const tube of tubes) {
     for (let s = 0; s + 1 < tube.length; s++) layCapsule(tube[s], tube[s + 1], heights, n, cell, half);
   }
-  return { half, cell, n, heights };
+  // Prebake static local slopes over a ±0.3 m span (3 cells) once at biome build time for O(1) lookups.
+  const slopeX = new Float32Array(n * n);
+  const slopeZ = new Float32Array(n * n);
+  const span = 3;
+  const invSpan = 1 / (2 * span * cell);
+  for (let j = 0; j < n; j++) {
+    const j0 = Math.max(0, j - span), j1 = Math.min(n - 1, j + span);
+    const row = j * n, row0 = j0 * n, row1 = j1 * n;
+    for (let i = 0; i < n; i++) {
+      const i0 = Math.max(0, i - span), i1 = Math.min(n - 1, i + span);
+      const sx = (heights[row + i1] - heights[row + i0]) * invSpan;
+      const sz = (heights[row1 + i] - heights[row0 + i]) * invSpan;
+      slopeX[row + i] = sx < -0.6 ? -0.6 : sx > 0.6 ? 0.6 : sx;
+      slopeZ[row + i] = sz < -0.6 ? -0.6 : sz > 0.6 ? 0.6 : sz;
+    }
+  }
+  return { half, cell, n, heights, slopeX, slopeZ };
+}
+
+/** O(1) lookup of the prebaked static terrain slope at (x, z); writes (0, 0) on flat arenas. */
+export function groundSlope(x: number, z: number, out: { x: number; z: number }): void {
+  if (!relief || !relief.slopeX || !relief.slopeZ) { out.x = 0; out.z = 0; return; }
+  const { half, cell, n, slopeX, slopeZ } = relief;
+  const i = Math.floor((x + half) / cell);
+  const j = Math.floor((z + half) / cell);
+  if (i < 0 || j < 0 || i >= n || j >= n) { out.x = 0; out.z = 0; return; }
+  const at = j * n + i;
+  out.x = slopeX[at];
+  out.z = slopeZ[at];
 }
 
 /** One piece of a tube, from sample `a` to `b`, laid into `heights`. */

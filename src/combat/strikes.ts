@@ -20,7 +20,7 @@ export interface Struck { head: boolean }
  * between their shoulders, under a hump or horns that a share of the height would have taken for one.
  */
 export function onHead(e: Enemy, hit: Hit): boolean {
-  if (!e.hasRig) return hit.point.y >= e.obj.position.y + e.height * 0.72;
+  if (!e.hasRig) return hit.point.y >= e.worldY + e.height * 0.72;
   const head = e.model.joints?.head ?? e.model.head;
   if (!head) return false;
   for (let o: Node | null = (hit as Partial<HullHit>).joint ?? hit.object; o && o !== e.obj; o = o.parent) {
@@ -52,7 +52,7 @@ export function strikesBody(e: Enemy, a: Vec3, b: Vec3, around = 0, struck?: Str
   if (struck) struck.head = false;
   const top = e.duckedTop;
   if (top !== null) return strikesDucked(e, top, a, b, around);
-  const dx = b.x - a.x, dz = b.z - a.z, base = e.obj.position.y;
+  const dx = b.x - a.x, dz = b.z - a.z, base = e.worldY;
   if (Math.min(a.y, b.y) > base + Math.max(e.height, e.reach.top) || Math.max(a.y, b.y) < base) return -1;
   if (!e.hasRig) {
     const r = e.radius + Math.min(around, BODY_THICK);

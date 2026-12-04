@@ -217,7 +217,7 @@ function aimAlong(far: number, offHero = false): void {
   const near: [number, () => void, Enemy | null][] = [];
   for (const e of G.enemies) {
     if (!e.alive || e.ally) continue;
-    const y0 = e.obj.position.y, out = Math.max(e.radius * ROUND, e.reach.out), t = cylinder(r, e.pos.x, e.pos.z, out, y0, y0 + Math.max(e.height * 1.1, e.reach.top));
+    const y0 = e.worldY, out = Math.max(e.radius * ROUND, e.reach.out), t = cylinder(r, e.pos.x, e.pos.z, out, y0, y0 + Math.max(e.height * 1.1, e.reach.top));
     if (t < best) {
       if (e.hasRig) {
         near.push([t, () => { const h = castSolid(e.obj, ray); if (h) _hits.push(h); }, e]);
@@ -253,8 +253,9 @@ function aimAlong(far: number, offHero = false): void {
   // (no headshot, #750; `lab headshots`)
   if (what === 'body' && on && offHero && met && onHead(on, met)) _best.addScaledVector(r.direction, AIM_INTO);
   else if (what === 'body' && on) {
-    _middle.set(on.pos.x, on.obj.position.y + on.height / 2, on.pos.z);
-    if (on.def.dummy && _best.y - on.obj.position.y < DUMMY_SACK_BOTTOM) {
+    const onY = on.worldY;
+    _middle.set(on.pos.x, onY + on.height / 2, on.pos.z);
+    if (on.def.dummy && _best.y - onY < DUMMY_SACK_BOTTOM) {
       // Keep the cursor's height on the narrow wooden post, even while the dummy rocks.
       const axis = on.model.head?.parent?.matrixWorld.elements;
       if (axis && Math.abs(axis[5]) > 1e-6) {

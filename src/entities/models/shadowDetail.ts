@@ -14,7 +14,7 @@ import { simplifiedIndex, type Detail, type Simplifier } from './simplifyIndex.t
 import type { SimplifyAsked, SimplifyMade } from './simplify.worker.ts';
 
 /** what a geometry's fewer triangles are for: its shadow, or the frame from afar */
-type Use = 'shadow' | 'far' | 'foe' | 'foeShadow';
+type Use = 'shadow' | 'far' | 'foe' | 'foeShadow' | 'swarm' | 'swarmFar';
 /** for each use: the share of its triangles a geometry keeps, how far from its surface a kept triangle may lie (m:
  *  as a share of a body's size, the shadow's own caster stood out of the mage's sleeves and staff through the eyes and
  *  shaded them, 23k pixels of the frame, `lab shadows --class mage`), and the same for the grid a piece falls back to */
@@ -26,9 +26,14 @@ const DETAIL: Record<Use, Detail> = {
   foe: { share: 0.25, error: 0.02, sloppy: 0.04 },
   // (a foe's shadow caster: depth-only in the sun shadow map, softened over texels)
   foeShadow: { share: 0.2, error: 0.025, sloppy: 0.05 },
+  // (GPU-instanced swarm mid LOD: nearby swarm foes right outside live rigs)
+  swarm: { share: 0.08, error: 0.045, sloppy: 0.065 },
+  // (GPU-instanced swarm far LOD: ultra-coarse silhouette for distant / dense 400-4000+ crowds)
+  swarmFar: { share: 0.03, error: 0.12, sloppy: 0.16 },
 };
 /** the fewest triangles worth simplifying */
 const WORTH = 60;
+const WORTH_SWARM = 24;
 /** the time a frame gives to simplifying on the page, or to handing it to the worker (ms), and the least between two
  *  turns at it (several heroes ask a frame) */
 const SLICE_MS = 3;
@@ -45,12 +50,12 @@ let whole = typeof location !== 'undefined' && /[?&]shadowDetail=1/.test(locatio
  *  what's made of the indices is made again when it has */
 let version = 0;
 const kept: Record<Use, WeakMap<Geometry, Uint32Array | null>> = {
-  shadow: new WeakMap(), far: new WeakMap(), foe: new WeakMap(), foeShadow: new WeakMap(),
+  shadow: new WeakMap(), far: new WeakMap(), foe: new WeakMap(), foeShadow: new WeakMap(), swarm: new WeakMap(), swarmFar: new WeakMap(),
 };
 /** the geometries asked for and not yet simplified, in the order asked */
 const waiting: { geometry: Geometry; use: Use }[] = [];
 const asked: Record<Use, WeakSet<Geometry>> = {
-  shadow: new WeakSet(), far: new WeakSet(), foe: new WeakSet(), foeShadow: new WeakSet(),
+  shadow: new WeakSet(), far: new WeakSet(), foe: new WeakSet(), foeShadow: new WeakSet(), swarm: new WeakSet(), swarmFar: new WeakSet(),
 };
 let lastTurn = -Infinity;
 /** what the worker is making, by the id it was sent with */
@@ -106,10 +111,10 @@ function positionsOf(geometry: Geometry): Float32Array {
 
 /** `geometry`'s index as its own list of corners (one made of its vertices in order where it has none), or null where
  *  it has too few triangles to be worth simplifying. */
-function indexOf(geometry: Geometry): Uint32Array | null {
+function indexOf(geometry: Geometry, minTris = WORTH): Uint32Array | null {
   const own = geometry.index;
   const count = own ? own.count : geometry.attributes.position.count;
-  if (count < WORTH * 3) return null;
+  if (count < minTris * 3) return null;
   const index = new Uint32Array(count);
   for (let i = 0; i < count; i++) index[i] = own ? own.getX(i) : i;
   return index;
@@ -117,7 +122,7 @@ function indexOf(geometry: Geometry): Uint32Array | null {
 
 /** `geometry`'s triangles simplified for `use` on the page, or null where it has too few or gives up too few. */
 function simplified(simplify: Simplifier, geometry: Geometry, use: Use): Uint32Array | null {
-  const index = indexOf(geometry);
+  const index = indexOf(geometry, use === 'swarm' || use === 'swarmFar' ? WORTH_SWARM : WORTH);
   return index && simplifiedIndex(simplify, index, positionsOf(geometry), DETAIL[use]);
 }
 
@@ -149,7 +154,7 @@ function theWorker(): Worker | null {
 /** `geometry` sent to the worker to simplify for `use` (copies of its index and positions, handed over), or kept as
  *  having none worth making. */
 function sendOff(to: Worker, geometry: Geometry, use: Use): void {
-  const index = indexOf(geometry);
+  const index = indexOf(geometry, use === 'swarm' || use === 'swarmFar' ? WORTH_SWARM : WORTH);
   if (!index) {
     kept[use].set(geometry, null);
     return;
@@ -200,6 +205,12 @@ export const farFoeIndex = (geometry: Geometry): Uint32Array | null => indexFor(
 
 /** The triangles a foe's shadow caster casts from (`DETAIL.foeShadow`). */
 export const coarseFoeIndex = (geometry: Geometry): Uint32Array | null => indexFor(geometry, 'foeShadow');
+
+/** Aggressive crowd-LOD triangles for GPU-instanced swarm foes (`DETAIL.swarm`). */
+export const swarmFoeIndex = (geometry: Geometry): Uint32Array | null => indexFor(geometry, 'swarm');
+
+/** Ultra-coarse far-tier triangles for distant / dense GPU-instanced swarm hordes (`DETAIL.swarmFar`). */
+export const swarmFarFoeIndex = (geometry: Geometry): Uint32Array | null => indexFor(geometry, 'swarmFar');
 
 /**
  * A frame's turn at the geometries asked for: `SLICE_MS` of them sent to the worker, or made on the page

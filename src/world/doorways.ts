@@ -334,7 +334,7 @@ function hideParts(kept: Kept, parts: readonly Node[]): void {
 function hideOutside(kept: Kept, village: Node): void {
   hideParts(kept, village.children);
   for (const foe of G.enemies) {
-    if (!foe.obj.visible) continue;
+    if (!foe.hasRig || !foe.obj.visible) continue;
     _foe.center.copy(foe.obj.position).y += FOE_ROUND.up;
     _foe.radius = FOE_ROUND.radius;
     if (!seenThroughDoor(_foe)) hide(foe.obj);

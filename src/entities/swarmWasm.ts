@@ -7,7 +7,6 @@ import { BIOMES } from '../data/biomes';
 import { state as propState, TRAMPLES_FROM } from '../world/destructible';
 import { flowFieldForWasm } from '../world/navigation';
 import { trackFoeGridStep } from '../world/foeGrid';
-import { gaitRate } from './models/ik';
 import type { Enemy } from './enemy';
 
 const FLAG_ALIVE = 1 << 0;
@@ -194,7 +193,7 @@ export function stepSwarmWasm(
     v.speed[idx] = e.speed;
     v.radius[idx] = e.radius;
     v.mass[idx] = e.mass;
-    v.gait[idx] = gaitRate(e.speed, e.legLen) * (e.def.gait ?? 2.3) / 2.3;
+    v.gait[idx] = e.baseGait;
     v.turnRate[idx] = e.def.turn || (e.action ? -6 : -9);
 
     let f = FLAG_ALIVE;

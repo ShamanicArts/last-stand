@@ -474,7 +474,7 @@ function apply(l: QualityLevel, most = Infinity): void {
   setGearGlowByLevel(p.gearGlow);
   setFlameSteps(p.flameSteps, p.flameLite);
   for (const p of G.players) applyShadowDetail(p.obj);
-  for (const e of G.enemies) applyShadowDetail(e.obj);
+  for (const e of G.enemies) if (e.hasRig) applyShadowDetail(e.obj);
   restart();
   settle = AUTO_QUALITY.settle;
 }
