@@ -6,8 +6,11 @@
 // above at the village's objects (game/village.ts picks them by `altCursorAt`: named, the cursor lit, a click using it);
 // anything else of the world takes none of it: a click missing a button or an object doesn't attack.
 import { standsForAt } from './kit/press';
+import { seenThrough } from './kit/forward';
+import { scrollerAt } from './kit/panel';
+import { scrollBy as scrollPanelBy } from './kit/scroll';
 import { objectPointed } from '../game/keyTakers';
-import { input, isDown, pointerLocked } from '../core/input';
+import { input, isDown, overPanels, pointerLocked } from '../core/input';
 import { altSelectKey, beginAltRange, closeAltSelect, dragAltRange, endAltRange, openAltSelect, outsideAltSelect } from './altForms';
 
 const el = (): HTMLElement => document.getElementById('alt-cursor')!;
@@ -43,10 +46,15 @@ export function pointOf(e: MouseEvent): { clientX: number; clientY: number } {
 }
 
 /** What the cursor is over: an element of the page, or what a panel the engine draws there stands for (ui/kit), or
- *  null over the world (the canvas, where nothing else is). */
+ *  null over the world (the canvas, where nothing else is). A screen the kit draws as a sheet (the performance report's
+ *  prompt, a dialog, the inventory) takes the pointer through `kit/forward.ts` (`overPanels.element`), not as a
+ *  pressable: asked of the pressables alone, a click on the prompt's Send with Alt held went to nothing (from play:
+ *  "cannot press buttons with ALT hold"). */
 function under(): Element | null {
   let found = document.elementFromPoint(at.x, at.y);
-  if (found === canvas) found = standsForAt(at.x, at.y) ?? found;
+  if (found === canvas || (found && seenThrough(found))) {
+    found = standsForAt(at.x, at.y) ?? overPanels.element(at.x, at.y) ?? found;
+  }
   return found && found !== canvas && found !== document.body && found !== document.documentElement ? found : null;
 }
 
@@ -164,7 +172,12 @@ export function initAltCursor(gameCanvas: HTMLCanvasElement): void {
     if (!mine(e)) return;
     // (the view keeps its zoom)
     e.stopPropagation(); e.preventDefault();
-    scroller(under())?.scrollBy({ top: e.deltaY });
+    // (a list of the page's, else one the engine draws: the battle log's lines, the stash; the engine's own reading of
+    // the wheel takes it where the lock was taken, and the log never scrolled)
+    const page = scroller(under());
+    if (page) { page.scrollBy({ top: e.deltaY }); return; }
+    const drawn = scrollerAt(at.x, at.y);
+    if (drawn) scrollPanelBy(drawn, e.deltaY);
   }, { capture: true, passive: false });
   window.addEventListener('keydown', altSelectKey, true);
   window.addEventListener('keyup', (event) => {

@@ -99,18 +99,8 @@ const BODIES: [name: string, signed: string, body: string][] = [
     + 'if (sampled.a < m.emissive.w) { discard; } }'],
 ];
 
-/** `code`'s own `fs_depth` body, as it stands (null: the code has none). */
-function ownBody(code: string): string | null {
-  const from = code.indexOf('fn fs_depth(');
-  const open = code.indexOf('{', from);
-  const whole = depthWritten(code, '', '');
-  if (from < 0 || open < 0 || !whole) return null;
-  const after = whole.length - (from + 'fn fs_depth() {  }'.length);
-  return code.slice(open + 1, code.length - after - 1);
-}
-
-/** `code` with its `fs_depth` given `signed` and `body` (null: the code has none). */
-export function depthWritten(code: string, signed: string, body: string): string | null {
+/** Where `code`'s `fs_depth` stands: its `fn`, its body's braces and what it returns (null: the code has none). */
+function depthSpan(code: string): { from: number; open: number; to: number; returns: string } | null {
   const from = code.indexOf('fn fs_depth(');
   const open = code.indexOf('{', from);
   if (from < 0 || open < 0) return null;
@@ -119,7 +109,31 @@ export function depthWritten(code: string, signed: string, body: string): string
     if (code[to] === '{') depth++;
     else if (code[to] === '}' && --depth === 0) break;
   }
-  return `${code.slice(0, from)}fn fs_depth(${signed}) { ${body} }${code.slice(to + 1)}`;
+  const returns = /->([^{]*)$/.exec(code.slice(from, open))?.[1].trim() ?? '';
+  return { from, open, to, returns };
+}
+
+/** what a `fs_depth` that returns its sample mask ends with (Bulwark's `cut_bits`, `lit/cut.wgsl`) */
+const MASKED = 'return cut_bits;';
+
+/** `code`'s own `fs_depth` body, as it stands, its last return left out (null: the code has none). */
+function ownBody(code: string): string | null {
+  const span = depthSpan(code);
+  if (!span) return null;
+  const body = code.slice(span.open + 1, span.to).trim();
+  return body.endsWith(MASKED) ? body.slice(0, -MASKED.length) : body;
+}
+
+/**
+ * `code` with its `fs_depth` given `signed` and `body` (null: the code has none). Where the engine's returns its
+ * sample mask, the body's returns return it too and it ends with one.
+ */
+export function depthWritten(code: string, signed: string, body: string): string | null {
+  const span = depthSpan(code);
+  if (!span) return null;
+  const returned = span.returns ? ` -> ${span.returns}` : '';
+  const ended = span.returns ? `${body.replace(/\breturn;/g, MASKED)} ${MASKED}` : body;
+  return `${code.slice(0, span.from)}fn fs_depth(${signed})${returned} { ${ended} }${code.slice(span.to + 1)}`;
 }
 
 /** what the last probing of a refused pipeline found, a line: a harness reads it */

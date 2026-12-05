@@ -66,8 +66,9 @@ const SETTINGS = {
   leaves: { high: 1, medium: 1, low: 1, verylow: 0.5 },
   /** character parts with a smaller bounding radius don't cast shadows (each caster is a draw call) */
   minCasterRadius: { high: 0.09, medium: 0.11, low: 0.16, verylow: 0.3 },
-  /** MSAA samples on the scene render target (0 = off) */
-  msaa: { high: 2, medium: 2, low: 0, verylow: 0 },
+  /** MSAA samples asked at one pixel per css px (0 = off; `samplesOn` in core/renderer.ts draws 4 where a
+   *  screen's ratio leaves 2 or more of them) */
+  msaa: { high: 4, medium: 2, low: 0, verylow: 0 },
   /** the share of the particles a burst, a puff of smoke or debris spawns (`setParticleShare` in fx/particles.ts):
    *  each is drawn over what's behind it, so fewer is less of the GPU's fill */
   particles: { high: 1, medium: 1, low: 1, verylow: 0.5 },

@@ -12,19 +12,13 @@
 // Every other foe goes round them; where no way round is left (`navTarget` says so), it breaks its way through the
 // breakable prop across its line (`propAcross`, enemyAI's `chase`).
 import { G } from '../state';
-import { tunable } from '../core/tuning';
 import type { Obstacle } from '../types';
 import { state as propState, TRAMPLES_FROM } from './destructible';
-
-/** O(1) precomputed flow-field gradient lookup for swarming foes (`--tune flowFast.on=0` disables for A/B). */
-export const FLOW_FAST = tunable('flowFast', { on: 0, from: 40 });
 
 /** cell size (m), and how often a field follows the player (s) */
 const CELL = 0.5, REFRESH = 0.2;
 /** the gap kept between a body and an obstacle when planning (m) */
 export const MARGIN = 0.25;
-/** how many cells ahead the path is looked along for a straight-line waypoint */
-const LOOKAHEAD = 20;
 /** bodies share the field of the smallest size class that holds them (fewer fields to keep fresh) */
 const SIZES = [0.65, 1.05];
 
@@ -79,7 +73,7 @@ export function flowFieldForWasm(): {
   dirX: Float32Array;
   dirZ: Float32Array;
 } | null {
-  if (!FLOW_FAST.on || !grid || fields.size === 0 || grid.obstacles !== G.arena.obstacles || grid.rev !== propState.rev) return null;
+  if (!grid || fields.size === 0 || grid.obstacles !== G.arena.obstacles || grid.rev !== propState.rev) return null;
   for (const [key, f] of fields.entries()) {
     if (f.t <= 0) continue;
     const trample = key >= 100000;
@@ -305,12 +299,12 @@ function getField(g: Grid, r: number, tx: number, tz: number, slot: number): Fie
       if (v < cost[nc]) { cost[nc] = v; push(cost, nc); }
     }
   }
-  if (FLOW_FAST.on) flowGradient(g, f);
+  flowGradient(g, f);
   f.t = G.time; f.cell = target;
   return f;
 }
 
-/** Precomputes downhill steering directions for dense-crowd experiments. */
+/** Precomputes smooth downhill steering gradients for O(1) flow-field lookups (JS + Bulwark WASM). */
 function flowGradient(g: Grid, f: Field): void {
   const { n, steps } = g;
   const { cost } = f;
@@ -375,30 +369,14 @@ export function navTarget(x: number, z: number, r: number, tx: number, tz: numbe
     if (best < 0) return false;   // no way round: walking straight, and the caller may break its way through
     c = best;
   }
-  // Fast O(1) flow-field vector steering for dense crowds (avoids 20-step lineClear obstacle scans per foe).
-  if (FLOW_FAST.on && G.enemies.length >= FLOW_FAST.from) {
-    const vx = f.dirX[c], vz = f.dirZ[c];
-    if (vx * vx + vz * vz > 1e-4) {
-      out.x = x + vx * 2.5;
-      out.z = z + vz * 2.5;
-      return true;
-    }
+  // Smooth O(1) precomputed flow-field gradient steering (shared with Bulwark WASM).
+  const vx = f.dirX[c], vz = f.dirZ[c];
+  if (vx * vx + vz * vz > 1e-4) {
+    out.x = x + vx * 2.5;
+    out.z = z + vz * 2.5;
+    return true;
   }
-  // follow the path downhill, keeping the furthest cell still in plain sight
-  let seen = c;
-  for (let k = 0; k < LOOKAHEAD; k++) {
-    // an open cell is never on the grid's border, so its neighbours are all in the grid
-    let next = -1, nextCost = cost[c];
-    for (let d = 0; d < 8; d++) {
-      const nc = c + g.steps[d];
-      if (cost[nc] < nextCost) { nextCost = cost[nc]; next = nc; }
-    }
-    if (next < 0) break;   // reached the seeded cells round the target
-    c = next;
-    if (lineClear(x, z, cx(g, c), cz(g, c), r + MARGIN * 0.5, -Infinity, through)) seen = c;
-    else if (k > 3) break;
-  }
-  out.x = cx(g, seen); out.z = cz(g, seen);
+  out.x = cx(g, c); out.z = cz(g, c);
   return true;
 }
 

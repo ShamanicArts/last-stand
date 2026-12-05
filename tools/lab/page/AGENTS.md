@@ -44,6 +44,7 @@ backticks (`` `merchant.ts`: ... ``), in its alphabetical place, never at the en
 end touch the same lines and conflict (`npm run check:sorted` holds the order; the root's Workflow).
 
 <!-- sorted -->
+- `autoWave.ts`: `lab autowave` feeds Auto slow frames through the game's own frame loop (the lab's `clock.frame` at 100 ms) with the GPU's times handed to it three a frame (`noteGpuFrame`), so a window's middle is the slow GPU's whatever the engine's clock adds: with only the engine's own times, the lab's fast GPU held the target (`gpuHeld`) and Auto stepped nothing. The best frame rate is written as today's first, or Auto would read the lowest level before judging anything. It reads `autoHeld` only where the commit has it (`in`), so `--ab` runs main, which fails it as its canary does.
 - `behind.ts`, `villageBuiltBehind.ts`: the browser let go every frame of the building, not only frames with no piece built: the guide's pictures, queued behind the heroes, wait a piece a frame for a boss's file to load and for the card's fence, both on the browser's own time, and stepped without a break they spun the 1200 (1500) frames away ("still building", on main too). What's left queued is named (`queuedBehind`), and the guide's slowest pieces said: the mage's picture staged, shrunk and asked to compile in one piece was 31 to 34 ms, now a frame each. `hallBuiltBehind` builds them all again once where a frame's building passed 30 ms, and fails only if that build does too: on the lent laptop held to 86% of its clock with 8 sessions at once, the hall mage's piece 84 took 78 ms once, its other pieces 23 ms at most, where here it's not among the 8 slowest (all under 10 ms): a pause landing in one piece, not its work, which is slow both times.
 - `bossWave.ts`: what the game's own clock brings (a boss's rise, as the wave's first group would reach him) is waited for by the game's time (`stepUntilInGame`, 120 s of it), what the browser's brings (a warm-up's links) by the browser's: waited for by the browser's 60 s, on a shared PC and on the lent laptop with 8 sessions at once the Twins "never came" with nothing readying, and came run alone. Its error says the run as it stands (its phase, the boss's time to come, the foes come, the hero).
 - `budgetSources.ts`, `budgetLines.ts`: `cast`'s canary for the budget's breakdown is a white ball (`lab canary:
@@ -133,6 +134,7 @@ end touch the same lines and conflict (`npm run check:sorted` holds the order; t
   setting a level and reading on without it: `sceneCost.ts`, `gpuPasses.ts`, `profile.ts`, `perf.ts`, `glowCost.ts`,
   `itemGlow.ts`, `fire.ts`, `pottery.ts`, `villageGrassLow.ts`, `villageLampsLow.ts`, `villageSweep.ts`
   (`villageBloomLow.ts` and `rustPlain.ts` wait by their own).
+- `levelSwitch.ts`: `lab levelswitch` boots at a level and Resolution and switches in play from stop to stop, counting each frame's draws left out for a pipeline still compiling (`PIPELINES.unready`) until it draws whole. Only a making's first switch is cold (each making's pipelines are kept after), so every pair of makings needs a boot of its own: High's and Medium's (the whole lit shaders, graded), Low's and Very low's below 100% (the plain ones, graded) and Very low's at 100% (straight onto the screen). Booted at the lab's 100%, Very low had made the last already and the owner's switch from 25% read clean: boot as the player did (`--boot-resolution 0.25`). Every level draws 1 sample a pixel (WebGPU has no 2), so the samples never change with a level. `--biome forest` switches in a run with its first wave's foes up: each making's first switch asks for 50 to 60 pipelines in play (Medium to Low 58 to 60, Low to Very low 50, Very low to Low 50), High and Medium none between them.
 - `lobbyStart.ts`, `lobbyFrames.ts`: `lab lobbystart` lets the page's time pass between the frames it steps (`LabClock.flow`) and puts the browser's clock in `perfClock`'s place: the game times the slices it spreads over frames by them (`builtInSlices`, `tickDetail`, a warm-up's compile), and on the lab's clock, standing still, none ever ended, so a hero's whole build, 11 poses of a hall hero and every hero's simplified triangles each read as one task of 60 to 350 ms that a player's browser spreads over frames. What held the page between frames is the message round trips that ran a task (`untilResumed`), not the time a slice waited for a worker. Its ceiling is 25 ms (two warm-up tasks of up to 10 ms can run between two frames); the aim is 12. The heroes' fewer triangles are made in the game's worker under it (`detailOnPage(false)`), and on the page everywhere else in the lab, by the fixed clock (`detailOnPage` in `lab.ts` calls the game's where the tree has it: an A/B copies the lab's page code into main's tree, and a named import of an export main hasn't got stopped the page loading there). `--held` sets `WARM_BEHIND.heldMost` to 0, as a phone's GPU holds the frames behind which the lab's never does.
 - `looks.ts`, `haze.ts`: a look (wire, faces, parts) is drawn by the engine (`drawnByEngine`), its pipelines made
   first on the browser's time (`readyLook`, which a command awaits before picturing in it; a draw left out throws).
@@ -236,6 +238,17 @@ end touch the same lines and conflict (`npm run check:sorted` holds the order; t
   His hidden body must cast there too (`castsUnseen`, #893: from #270 it cast nothing by design, his arms' shadow
   alone); its canary leaves it uncast. Close up, fewer triangles differ in up to 3.5% of his shadow's pixels, held
   to a share of it there (`COARSE_SHARE_EYES`).
+- `shimmer.ts`, `thinPixels.ts`: a part is read by the frame drawn with it against the frame drawn without it,
+  and **the engine shows a mesh's `visible` a frame late**: hidden and drawn at once, a part is still drawn, and
+  every part read the light of the part before it. Each read draws a frame first and reads the one after
+  (`settledFrame`, the first draw a pixel's box so it costs nothing). The square's curbs were kept out of what it
+  hides, taken for never drawn again once hidden and shown: read so, they come back like every other part
+  (`village --only curbsShownAgain`, 20 hides and shows at one moment). A slit is a dip in how far the two frames
+  differ, never coverage: depth of field blurs what is near, and a board 4 m ahead read nothing as covered or not. A part is judged by its worst square of the screen
+  (`TILE`): whole, the palisade's few popping slits among its steady edges flickered 0.04. The canary is a comb
+  of slits as wide as the walk: one slit crossed a square in a few frames and no square read it. A thin pixel counts
+  only on a line of them (`runsOn`): an edge's stair and a notch's point, which every silhouette has, read the
+  palisade's tips as much as its slits once those were backed.
 - `shop.ts`: a hung thing is read by rays against the room as drawn (`RoomRays`: its meshes cut into chunks, not
   what the shadow map alone draws): from each of its points nearest the wall, the wall's face behind it (the first of
   the shell's materials, `userData.shell`, a ray from the room meets: the wainscot's rail stands 7 cm proud of the
@@ -308,6 +321,11 @@ end touch the same lines and conflict (`npm run check:sorted` holds the order; t
   phone, "boss panes messed up"). No state showed the overlay, so nothing read it. Words that stand in a column go
   in a panel of their own inside a row. Its canary says a heading the old way.
 - `uiPerfAsk.ts`, `uiStates/decisionTouch.ts`: a canary's plant must land where it's judged: the prompt's moved to the window's top, onto the choice (moved down to the middle it left the choice on a 1080 screen, and went unseen on main), and the choice's padding is planted and judged on a short screen alone.
+- `uiPerfLow.ts`, `uiStates/perfLow.ts`: the overlay's panels are found by the page's elements they're drawn for
+  (`drawnFor` in `ui/kit/press.ts`), which main has, so `--ab` measures main's overlay too: through an export of
+  `diagPanels.ts` of its own, main's side read "no overlay" and passed. Its rates are frames on the lab's clock's
+  grid (15.625, 80 and 250 ms): at 1000/60 one side read 60 and the other 61. Mini's frame rate is said wrapped, so it
+  has no `wordsWide`: its box is held to its words measured (`measure` in `overlay/paint.ts`).
 - `uiSkillTips.ts`, `uiStates/skillTips.ts`: a slot the engine draws is reached where nothing of the page lies over
   its canvas (`reachable`). The state moves the mouse first, a move that moves (the mouse was left in the middle):
   after a touch state the game stayed in touch mode, the skill bar hidden, and main's side found 0 of 0 skills and

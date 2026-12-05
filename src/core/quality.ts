@@ -8,7 +8,8 @@
 // GPU's time a frame is known, only a GPU too slow for the target. Each boot or fresh Auto choice,
 // once the game is shown, it tries higher levels in turn, each kept once it holds its frame rate for a
 // window, else left for the settled one at its first quick window under the target and put off
-// for a few boots (`bootAuto`, `trialMissed`). Every level renders the
+// for a few boots (`bootAuto`, `trialMissed`). No level is switched while a wave is fought: a step decided then waits
+// for the wave's end (`inFight`, `heldNow`), and a level is tried in the village alone. Every level renders the
 // screen's own pixels: what's cut is other work,
 // never the resolution (from play, "I want to run the game at full phone res, if we need
 // to cut, we need to cut something else, not resolution").
@@ -110,6 +111,32 @@ const gpuWindow: number[] = [];
 const aheadFrames: number[] = [];
 const gpuAhead: number[] = [];
 const gpuBottom: number[] = [];
+/** the level a step decided in a fight goes to once the wave is won or the run left (`stepHeld`), null: none */
+let held: QualityLevel | null = null;
+
+/**
+ * Whether a wave is being fought here: a run's countdown, its wave, a duel (a run's 'cleared' choice and its end are
+ * between). Auto switches no level then: it decides, and the step waits for the wave's end (from the owner: "we
+ * should never change quality mid-fight"). A switch is another set of pipelines for the engine, and from a
+ * contributor's Forest test a level stepped mid-fight asked for some 52 of them at once. Each game's own: a guest's
+ * run phase is the host's, as its reports give it. A dev build's harness lets Auto switch any time (its canary).
+ */
+function inFight(): boolean {
+  if (anyTime) return false;
+  const run = G.run;
+  return G.mode === 'run' && run !== null && (run.phase === 'countdown' || run.phase === 'fighting');
+}
+
+/** Whether Auto may try a level (the level above, the lowest one's read): in the village alone, never in a run,
+ *  as a trial's frames would carry on into the fight. */
+const inVillage = (): boolean => anyTime || G.mode === 'menu';
+
+/** a harness's canary: Auto switching mid-fight as it did before (`__autoAnyTime`, a dev build's alone) */
+let anyTime = false;
+if (typeof window !== 'undefined' && import.meta.env?.DEV) {
+  (window as unknown as { __autoAnyTime: (on: boolean) => void }).__autoAnyTime = (on) => { anyTime = on; };
+}
+
 /** the play (s) still to go before the level a step down left is tried again, Infinity: none to try */
 let retryIn = Infinity;
 /** the levels already tried again this visit: each a step down left is tried once */
@@ -291,8 +318,8 @@ function readAuto(): QualityLevel {
   return isLevel(saved) ? saved : autoStart();
 }
 
-function writeAuto(): void {
-  writeCookie(AUTO_COOKIE, level);
+function writeAuto(l: QualityLevel = level): void {
+  writeCookie(AUTO_COOKIE, l);
 }
 
 /** The level a boot starts at, read from the cookies alone: the player's setting, else the level Auto settled on. */
@@ -348,6 +375,7 @@ export function initQuality(): void {
 export function bootAuto(settled: QualityLevel): void {
   trialFrom = null;
   probeFrom = null;
+  held = null;
   bottomWindows = bottomBest = 0;
   readBest();
   retryIn = Infinity;
@@ -393,6 +421,7 @@ export function setQuality(s: QualitySetting): void {
   setting = s;
   trialFrom = null;
   probeFrom = null;
+  held = null;
   readBest();
   retryIn = Infinity;
   retried.clear();
@@ -475,9 +504,36 @@ export function applyShadowDetail(root: Node): void {
  * `sampleQuality`: its frames are the warm-up's, not the device's (compiled cold behind the lobby, a return drew 3
  * frames a second, and Auto would have halved the pixels for good). Sampling starts again a settle after.
  */
-export function holdQuality(): void {
+export function holdQuality(): string | null {
+  const stepped = heldNow();
   restart();
   settle = AUTO_QUALITY.settle;
+  return stepped;
+}
+
+/** The step a fight held put to use, once the wave is won or the run left: what it went to, for the trace. */
+function heldNow(): string | null {
+  if (held === null || inFight() || setting !== 'auto') return null;
+  const to = held;
+  held = null;
+  if (to !== level) apply(to);
+  return `${level} (held from the wave)`;
+}
+
+/**
+ * A run about to begin (main.ts `beginRun`, before its fight): a trial of the level above, or the lowest level's read,
+ * still under way is ended at the level it left, which the village drew with, and tried again back in the village
+ * (no miss counted). Judged in the fight, a trial missed there would hold the level above till the wave's end. What
+ * it went to, for the trace.
+ */
+export function autoRunBegins(): string | null {
+  if (setting !== 'auto' || anyTime) return null;
+  const back = trialFrom ?? probeFrom;
+  if (!back) return null;
+  if (trialFrom) aboveNext = true;
+  trialFrom = probeFrom = null;
+  apply(back);
+  return `${level} for the fight`;
 }
 
 /** Whether a frame is the game's loading, not its play, and Auto leaves it out (`holdQuality`): a warm-up behind the
@@ -491,6 +547,8 @@ export const loadingFrame = (s: { warming: boolean; readying: boolean; hall: boo
  *  (`low`), for the performance trace to mark. */
 export function sampleQuality(dt: number): string | null {
   if (setting !== 'auto') return null;
+  // (a step decided in this fight waits for its end, nothing judged meanwhile)
+  if (held !== null) return heldNow();
   if (dt > AUTO_QUALITY.longestFrame) return null;   // tab switch, breakpoint: not a performance signal
   if (settle > 0) {
     // let a level change take effect first (the GPU's frames still coming back drawn at the level before)
@@ -504,8 +562,9 @@ export function sampleQuality(dt: number): string | null {
   }
   // (the best the device shows read first: the target every level is held to)
   if (probeFrom) return probing(dt);
-  if (!trialFrom && probeDue()) return probe();
-  if (aboveNext) {
+  if (!trialFrom && probeDue() && inVillage()) return probe();
+  // (a level tried in the village alone: in a run it waits for the village)
+  if (aboveNext && inVillage()) {
     // (a quick window read at this level first: the level above tried only where the GPU has room, `roomAbove`)
     aheadFrames.push(dt);
     aheadTime += dt;
@@ -570,22 +629,34 @@ function step(far: boolean): string {
   restart();
   if (trialFrom) {
     // (the level tried above missed: back to the settled one alone, the cookie as it was, the next trial put off)
-    apply(trialFrom);
+    const back = trialFrom;
     trialFrom = null;
     trialMissed();
-    return level;
+    return switchOrHold(back);
   }
   const steps = far ? QUALITY_ORDER.length : 1;
-  for (let i = 0; i < steps && !atBottom(); i++) stepDown();
-  writeAuto();
+  let to = level;
+  for (let i = 0; i < steps && to !== QUALITY_ORDER[QUALITY_ORDER.length - 1]; i++) to = below(to);
+  // (decided now, kept for the next session whether or not the fight holds it)
+  writeAuto(to);
   // (the level above tried again after a while, once a level: a hitch's step comes back this visit, a device that
   // can't hold it spends a trial's settle and quick window there)
-  const above = QUALITY_ORDER[QUALITY_ORDER.indexOf(level) - 1];
+  const above = QUALITY_ORDER[QUALITY_ORDER.indexOf(to) - 1];
   if (!retried.has(above)) {
     retried.add(above);
     retryIn = AUTO_QUALITY.retry;
   }
-  return level;
+  return switchOrHold(to);
+}
+
+/** Auto's step to `to` put to use now, or in a fight held till its end (`heldNow`): what it went to, for the trace. */
+function switchOrHold(to: QualityLevel): string {
+  if (!inFight()) {
+    apply(to);
+    return level;
+  }
+  held = to;
+  return `${to}, held till the wave's end`;
 }
 
 /** The middle of `values` (sorted in place). */
@@ -597,10 +668,9 @@ function median(values: number[]): number {
 /** Whether Auto has nothing left to lower: the last level (Very low). */
 const atBottom = (): boolean => level === QUALITY_ORDER[QUALITY_ORDER.length - 1];
 
-/** Auto's step down: a level, the screen's own pixels kept (from play, "cut something else, not resolution"). */
-function stepDown(): void {
-  apply(QUALITY_ORDER[QUALITY_ORDER.indexOf(level) + 1]);
-}
+/** The level a step down from `l` goes to, the screen's own pixels kept (from play, "cut something else, not
+ *  resolution"). */
+const below = (l: QualityLevel): QualityLevel => QUALITY_ORDER[QUALITY_ORDER.indexOf(l) + 1];
 
 /** Whether Auto is trying the level above the settled one: its frames are Auto's trial, not the device's pace at its
  *  level, and the performance recorder leaves them out of play (src/perf/recorder.ts). */
@@ -611,3 +681,6 @@ export const autoAtBottom = (): boolean => atBottom();
 
 /** The level Auto would start from at the next boot, as its cookie keeps it (a harness's: `lab auto`). */
 export const autoSettled = (): QualityLevel => readAuto();
+
+/** The level a step decided in a fight waits to go to, null: none (a harness's: `lab autowave`). */
+export const autoHeld = (): QualityLevel | null => held;

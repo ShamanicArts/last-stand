@@ -720,6 +720,25 @@ onFontLoad(() => {
 
 export const panelCount = (): number => panels.size;
 
+/** The scrolling panel shown under (`x`, `y`) css px, the innermost if one is inside another (the Alt cursor's wheel,
+ *  `ui/altCursor.ts`: the engine takes the wheel where the browser's event says, and under the mouse's lock that's
+ *  where the lock was taken, not where the cursor is drawn). */
+export function scrollerAt(x: number, y: number): Panel | null {
+  let found: Panel | null = null;
+  for (const panel of scrollers) {
+    const box = panel.seen ? panel.rect() : null;
+    if (!box || x < box.x || y < box.y || x >= box.x + box.w || y >= box.y + box.h) continue;
+    if (!found || within(panel, found)) found = panel;
+  }
+  return found;
+}
+
+/** Whether `inner` is inside `outer`. */
+function within(inner: Panel, outer: Panel): boolean {
+  for (let at = inner.parent; at; at = at.parent) if (at === outer) return true;
+  return false;
+}
+
 /**
  * Every text seen now that holds no slot of the atlas, so is drawn as nothing (its key, its words): a full atlas
  * never repacked left the guide's words blank while the game was paused (`keepAtlas`; `lab guidewalk`). Read after

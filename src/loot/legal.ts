@@ -35,6 +35,21 @@ export function statMost(stat: StatKey, item: Item, cls: ClassDef | undefined, m
   return Math.max(step, most + step / 2) * margin;
 }
 
+/** The classes that could have rolled `item`: `cls` (its holder's, where known) and every class whose bases for its
+ *  slot hold its base. A shared base (a ring, an amulet) rolls by its class: a warrior's Health 1.6 times a mage's
+ *  (`gearLife`), so judged by the first class to hold it, the mage, an honest warrior's ring from a co-op host was cut
+ *  down and named a cheater's. */
+function judgesOf(item: Item, cls: ClassDef | undefined): (ClassDef | undefined)[] {
+  const holders = Object.values(CLASSES).filter((c) => c !== cls && basesFor(item.slot, c).includes(item.base));
+  const judges = cls ? [cls, ...holders] : holders;
+  return judges.length ? judges : [cls];
+}
+
+/** The most `stat` can roll on `item` for any class that could have rolled it (`judgesOf`). */
+export function itemMost(stat: StatKey, item: Item, cls: ClassDef | undefined, margin: number): number {
+  return Math.max(...judgesOf(item, cls).map((judge) => statMost(stat, item, judge, margin)));
+}
+
 /** What an item caught with absurd values is called from then on (from the owner: "we will rename it to "Cheater's
  *  something"   like Cheater's Robe of Clarity"). */
 export const CHEATERS = "Cheater's ";
@@ -66,8 +81,8 @@ export function legalItem(item: Item, cls: ClassDef | undefined, how: Strictness
       cut = absurd = true;
       continue;
     }
-    if (value > statMost(stat, item, cls, LEGAL.margin)) absurd = true;
-    const most = statMost(stat, item, cls, how.margin);
+    if (value > itemMost(stat, item, cls, LEGAL.margin)) absurd = true;
+    const most = itemMost(stat, item, cls, how.margin);
     if (value > most) {
       const dec = STATS[stat].dec ?? 0;
       item.stats[stat] = Math.floor(most * 10 ** dec) / 10 ** dec;
@@ -95,15 +110,11 @@ export function legalProfile(p: Profile, cls: ClassDef | undefined, strict: bool
   return cut;
 }
 
-/** The class an item was rolled for: the one whose bases for its slot hold its base (else `fallback`). */
-const classOf = (item: Item, fallback?: ClassDef): ClassDef | undefined =>
-  Object.values(CLASSES).find((c) => basesFor(item.slot, c).includes(item.base)) ?? fallback;
-
 /** An item another game sent (a co-op host's loot or gift, a partner's trade or gear): cut down to exactly legal for
- *  the class it was rolled for, its level to `ilvlMost` (the wave it dropped at, or the best wave the sender or we
+ *  any class that could have rolled it (`judgesOf`), its level to `ilvlMost` (the wave it dropped at, or the best wave the sender or we
  *  have reached, `LEGAL.ilvlAhead` over). */
 export const legalFrom = (item: Item, ilvlMost: number): boolean =>
-  !!item && typeof item === 'object' && !!item.stats && legalItem(item, classOf(item), { margin: 1, ilvlMost });
+  !!item && typeof item === 'object' && !!item.stats && legalItem(item, undefined, { margin: 1, ilvlMost });
 
 /** A partner's worn gear as its game said it (net/session.ts), cut down as `legalFrom` cuts an item, to `best` (the
  *  best wave it says its hero has reached). */

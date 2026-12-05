@@ -250,21 +250,15 @@ export function addToInventory(p: Profile, item: Item): boolean {
   return true;
 }
 
-/** banked items neither store had room for, kept till the lobby floor takes them (`takeForFloor`) */
-const forFloor: Item[] = [];
-
-/** The banked items kept for the lobby floor, handed over once (`throwPending` in game/groundItems.ts). */
-export const takeForFloor = (): Item[] => forFloor.splice(0);
-
-/** A run's spoils banked: into the inventory while it has room, the best first, then the stash (`placeBanked`).
- *  Nothing is lost: what neither holds (`floor`) is kept for the lobby floor, thrown there as the lobby is entered. */
-export function bankItems(p: Profile, items: Item[]): { toStash: Item[]; floor: Item[] } {
+/** A run's spoils banked: into the inventory while it has room, the best first, then the stash (`placeBanked`),
+ *  over its size if both are full: every item saved with the profile, none ever on the floor. `over`: how many the
+ *  stash holds past its size. */
+export function bankItems(p: Profile, items: Item[]): { toStash: Item[]; over: number } {
   const placed = placeBanked(p, items, byValue, RUN.stores);
   p.inventory = p.inventory.concat(placed.inventory);
   p.stash = p.stash.concat(placed.stash);
-  forFloor.push(...placed.floor);
   p.records.banked += items.length;
   saveProfile(p);
   emit('spoilsBanked');
-  return { toStash: placed.stash, floor: placed.floor };
+  return { toStash: placed.stash, over: Math.max(0, p.stash.length - RUN.stores.stash) };
 }

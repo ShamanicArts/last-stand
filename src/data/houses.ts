@@ -12,11 +12,18 @@ import { TROPHY_PLACES } from './houses/records';
 export interface RoomIds {}
 export type RoomId = keyof RoomIds;
 
+/** How a house's door is dressed outside (world/door.ts): long strap hinges ending in scrolls and a latch's grip
+ *  (`strapped`), the same with a barred speak-hole (`grilled`), studded between plain straps with a ring pull on a
+ *  quatrefoil (`studded`), or framed in rails and stiles round carved lozenges (`panelled`). Inside, every door shows
+ *  its ledged and braced back. */
+export type DoorStyle = 'grilled' | 'panelled' | 'strapped' | 'studded';
+
 /** A house: the cottage it is (its index in `COTTAGES`), its name, its room's inner half width and depth and height to
  *  its beams (m), and what stands in its room to use (`objects`, in the room's frame, given its half width and depth).
- *  Its door is the cottage's own, the middle of the room's front wall inside. */
+ *  Its door is the cottage's own, the middle of the room's front wall inside, dressed as `door` says. */
 export interface House {
   id: RoomId; cottage: number; name: string; half: [number, number]; high: number;
+  door: DoorStyle;
   objects?: (half: [number, number]) => Omit<VillageObject, 'room'>[];
 }
 

@@ -31,6 +31,7 @@ import { heroDetail } from '../entities/models/armor';
 import { Enemy } from '../entities/enemy';
 import { heroLights } from '../entities/player';
 import { crowdSlots, joinCrowd, leaveCrowd } from '../entities/models/crowd';
+import { swarmWarmMeshes } from '../entities/models/swarmBank';
 import { clearEffects, shockwave, groundFlash, decal, telegraph, lightning, iceSpikes, glyphMarker, lightPillar, crackDecal, crystalBurst } from '../fx/effects';
 import { rubble } from '../fx/rubble';
 import { clearLights } from '../fx/lights';
@@ -386,13 +387,32 @@ function foePart(id: EnemyId): Part {
     name: id,
     build() {
       const pair = [new Enemy(id, { pos: AWAY }), new Enemy(id, { pos: AWAY, hero: true })];
-      for (const e of pair) { G.scene.remove(e.obj); leaveCrowd(e); }
+      const members = pair.map((e) => {
+        if (e.pooled) e.ensureRig('unbounded');
+        G.scene.remove(e.obj);
+        const m = e.crowdMember;
+        leaveCrowd(m);
+        return m;
+      });
       const roots = pair.map((e) => e.obj);
       const slots = crowdSlots(pair[0].model);
-      const show = (): void => { for (const e of pair) joinCrowd(e); };
-      const hide = (): void => { for (const e of pair) leaveCrowd(e); };
-      const done = (): void => { for (const e of pair) e.dispose(); };
-      return { compile: [...roots, ...slots], objects: roots, drawn: slots, outlined: roots, show, hide, done };
+      const swarm = swarmWarmMeshes(id);
+      const show = (): void => { for (const m of members) joinCrowd(m); };
+      const hide = (): void => { for (const m of members) leaveCrowd(m); };
+      const done = (): void => {
+        for (const e of pair) e.dispose();
+        // Pooled rigs stay warm in RigPool for live waves; restore their crowd membership after warmup.
+        for (let i = 0; i < pair.length; i++) if (pair[i].pooled) joinCrowd(members[i]);
+      };
+      return {
+        compile: [...roots, ...slots, ...swarm],
+        objects: roots,
+        drawn: [...slots, ...swarm],
+        outlined: roots,
+        show,
+        hide,
+        done,
+      };
     },
   };
 }

@@ -88,7 +88,7 @@ function cursorLit(): boolean {
 }
 
 /** The run left for the village by the pause menu's Abandon run, if a run is under way. */
-async function intoVillage(lab: Lab): Promise<void> {
+export async function intoVillage(lab: Lab): Promise<void> {
   if (G.mode === 'menu') return;
   await lab.step(1, () => ({ keys: ['escape'] }));
   const abandon = document.getElementById('btn-abandon');
@@ -99,7 +99,7 @@ async function intoVillage(lab: Lab): Promise<void> {
 }
 
 /** `view` reached by V, as the player reaches it. */
-async function toView(lab: Lab, view: ViewMode): Promise<void> {
+export async function toView(lab: Lab, view: ViewMode): Promise<void> {
   for (let press = 0; press < VIEW_PRESSES && viewMode() !== view; press++) {
     await lab.step(1, () => ({ keys: ['v'] }));
     await lab.step(2, () => ({ keys: [] }));
@@ -145,24 +145,24 @@ function floorSpot(): Vec3 {
 }
 
 /** The window's middle, where the crosshair is and the drawn cursor starts (whole px, as the mouse moves). */
-const middleOfWindow = (): PagePoint => ({ x: Math.round(innerWidth / 2), y: Math.round(innerHeight / 2) });
+export const middleOfWindow = (): PagePoint => ({ x: Math.round(innerWidth / 2), y: Math.round(innerHeight / 2) });
 
 /** `held` pressed and kept down through every frame, a picture's too (a picture's own frames hold no keys: the game
  *  read Alt let go, and the cursor came back at the crosshair). */
-async function holdDown(lab: Lab, held: WorldHeld): Promise<void> {
+export async function holdDown(lab: Lab, held: WorldHeld): Promise<void> {
   await lab.keyDown(held.code);
   lab.keysHeld.add(held.name);
   await lab.step(1, () => ({ keys: [held.name] }));
 }
 
 /** `held` let go. */
-async function letGo(lab: Lab, held: WorldHeld): Promise<void> {
+export async function letGo(lab: Lab, held: WorldHeld): Promise<void> {
   lab.keysHeld.delete(held.name);
   await lab.keyUp(held.code);
 }
 
 /** The cursor moved with `held` down from the window's middle onto `to`, in hops, a frame after each. */
-async function moveHeld(lab: Lab, held: WorldHeld, to: PagePoint, from = middleOfWindow()): Promise<void> {
+export async function moveHeld(lab: Lab, held: WorldHeld, to: PagePoint, from = middleOfWindow()): Promise<void> {
   for (const hop of hopsTo(from, to)) {
     await lab.mouseTo(hop);
     await lab.step(1, () => ({ keys: [held.name] }));

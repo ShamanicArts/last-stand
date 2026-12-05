@@ -6,7 +6,10 @@
 // still cut and named; a hero wearing such gear adds up to no more than a full set of legal gear could; a trade's or
 // a co-op host's item at an item level past the sender's reach is cut to it. Last the hits: each skill this hero can
 // cast with his gear is cast at foes as `lab hits` casts it, and every hit must stand under the most the host would
-// deal of it (`hitMost` without its headroom: what the skills' fields account for). `--canary` leaves the save's
+// deal of it (`hitMost` without its headroom: what the skills' fields account for). Each class's honest rolls are
+// judged too as another game sends them (a co-op host's loot, `legalFrom`) and as another class's hero keeps them
+// (picked off the floor, traded): a ring is every class's base, and judged as the mage's, a warrior's honest Health
+// on it (1.6 times a mage's) was cut and named a cheater's (from play: a guest's co-op loot full of "Cheater's" rings). `--canary` leaves the save's
 // edited item as it was typed, which must be caught.
 import type { Fixture, Lab, Report } from './lab';
 import { G } from '../../../src/state';
@@ -75,6 +78,45 @@ function honestRolls(lines: string[], problems: string[]): void {
   }
   lines.push(`honest rolls: ${rolled} items of every class, slot, rarity and level, ${cut.length} cut`);
   for (const line of cut.slice(0, LISTED)) problems.push(`an honest roll was cut: ${line}`);
+}
+
+/** An honest roll judged as another game sends it and as each other class's hero keeps it: what was cut. */
+function judgedElsewhere(cls: ClassDef, item: Item): string[] {
+  const cut: string[] = [];
+  const before = JSON.stringify(item);
+  const sent = structuredClone(item);
+  legalFrom(sent, item.ilvl + LEGAL.ilvlAhead);
+  if (JSON.stringify(sent) !== before) cut.push(`${cls.id}'s, sent: ${before} -> ${JSON.stringify(sent)}`);
+  for (const other of Object.values(CLASSES)) {
+    if (other === cls) continue;
+    const kept = structuredClone(item);
+    legalItem(kept, other, { margin: LEGAL.margin, ilvlMost: LEGAL.ilvlMost });
+    if (JSON.stringify(kept) !== before) cut.push(`${cls.id}'s, kept by a ${other.id}: ${before} -> ${JSON.stringify(kept)}`);
+  }
+  return cut;
+}
+
+/** Every class's honest rolls sent by another game and kept by another class's hero: none may be touched. */
+function rollsElsewhere(lines: string[], problems: string[]): void {
+  let rolled = 0;
+  const cut: string[] = [];
+  for (const cls of Object.values(CLASSES)) {
+    const slots = SLOTS.filter((slot) => !cls.excludeSlots?.includes(slot));
+    for (const slot of slots) {
+      for (const rarity of RARITIES) {
+        for (const ilvl of LEVELS) {
+          for (let i = 0; i < ROLLS; i++) {
+            cut.push(...judgedElsewhere(cls, makeItem({ slot, rarity: rarity.id, ilvl, cls })));
+            rolled++;
+          }
+        }
+      }
+    }
+  }
+  const named = cut.filter((line) => line.includes(CHEATERS)).length;
+  lines.push(`honest rolls elsewhere: ${rolled} items sent and kept by the other classes, ${cut.length} cut, `
+    + `${named} named a cheater's`);
+  for (const line of cut.slice(0, LISTED)) problems.push(`an honest roll was cut elsewhere: ${line}`);
 }
 
 /** The worn weapon (or the first worn item) of a profile. */
@@ -195,6 +237,7 @@ export async function legal(lab: Lab, options: LegalOptions): Promise<Report> {
   const lines: string[] = [];
   const problems: string[] = [];
   honestRolls(lines, problems);
+  rollsElsewhere(lines, problems);
   saves(lines, problems, options.canary);
   forgedGear(lines, problems);
   sentGear(lines, problems);

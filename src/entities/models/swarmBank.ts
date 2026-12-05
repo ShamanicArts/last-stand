@@ -9,7 +9,6 @@ import {
 import * as shapes from '../../engine/api/shapes/index.ts';
 import { SWARM_MAX_SLOTS, attachSwarmLook, type SwarmPaletteEntry } from '../../engine/looks/swarm';
 import { G } from '../../state';
-import { tunable } from '../../core/tuning';
 import { groundHeight, reliefNow } from '../../world/ground';
 import { asOneSwarmData } from './bodyAsOne';
 import { farFoeIndex, detailSettled, tickDetail } from './shadowDetail';
@@ -17,39 +16,44 @@ import type { CrowdBody } from './crowd';
 import type { LegIK } from './ik';
 import { additive, type KitLooks } from '../../core/materials';
 
-/** Swarm GPU pose-bank LOD toggle (`--tune swarmGpu.on=0` disables; `near` = camera dist; `maxLive` = featured cap). */
-export const SWARM_GPU = tunable('swarmGpu', { on: 0, from: 40, near: 14, maxLive: 24 });
+/** Maximum simultaneous live pooled skeletal rigs for closest visible swarm foes (rest draw via GPU pose bank). */
+export const MAX_LIVE_RIGS = 24;
 
-/** Set of enemy IDs allowed to stay on live CPU `LegIK` this frame (capped at `SWARM_GPU.maxLive` nearest to camera). */
+/** Set of enemy IDs allowed to hold a live pooled CPU `LegIK` rig this frame (closest `MAX_LIVE_RIGS` visible foes). */
 const featuredLive = new Set<number>();
+const prevFeatured = new Set<number>();
 const topIds = new Int32Array(128);
 const topD2 = new Float32Array(128);
 
-/** Selects at most `SWARM_GPU.maxLive` closest eligible foes to the camera for live `LegIK`; everyone else uses GPU swarm. */
+/** Selects at most `MAX_LIVE_RIGS` closest visible alive non-boss foes to the player/camera focus for live `LegIK`;
+ *  every other pooled foe renders through the single-draw GPU pose-banked swarm batch. Uses ~15% distance hysteresis
+ *  so foes milling near the 24th-closest boundary don't thrash pooled rigs frame-to-frame. */
 export function selectFeaturedLive(
-  enemies: readonly { id: number; alive: boolean; boss: boolean; pos: { x: number; z: number } }[],
+  enemies: readonly { id: number; alive: boolean; boss: boolean; guard?: boolean; pos: { x: number; z: number } }[],
+  visible?: (e: { id: number; alive: boolean; boss: boolean; guard?: boolean; pos: { x: number; z: number } }) => boolean,
 ): void {
+  prevFeatured.clear();
+  for (const id of featuredLive) prevFeatured.add(id);
   featuredLive.clear();
-  if (!SWARM_GPU.on || enemies.length < SWARM_GPU.from) return;
-  const cap = Math.min(Math.max(0, Math.floor(SWARM_GPU.maxLive)), topIds.length);
-  if (cap === 0 || SWARM_GPU.near <= 0) return;
+  const cap = Math.min(MAX_LIVE_RIGS, topIds.length);
+  if (cap === 0) return;
 
   const cam = G.camera.position;
   // In top-down view, focus near the player projected toward the camera; in third-person, camera is right behind player.
   const focusX = G.player ? G.player.pos.x * 0.65 + cam.x * 0.35 : cam.x;
   const focusZ = G.player ? G.player.pos.z * 0.65 + cam.z * 0.35 : cam.z;
-  const maxD2 = SWARM_GPU.near * SWARM_GPU.near;
 
   let k = 0;
   let worstIdx = 0;
   let worstD2 = -1;
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
-    if (!e.alive || e.boss) continue;
+    if (!e.alive || e.boss || e.guard) continue;
+    if (visible && !visible(e)) continue;
     const dx = e.pos.x - focusX;
     const dz = e.pos.z - focusZ;
-    const d2 = dx * dx + dz * dz;
-    if (d2 > maxD2) continue;
+    const rawD2 = dx * dx + dz * dz;
+    const d2 = prevFeatured.has(e.id) ? rawD2 * 0.72 : rawD2;
     if (k < cap) {
       topIds[k] = e.id;
       topD2[k] = d2;
@@ -468,6 +472,13 @@ export function ensureSwarmKind(type: string, body: CrowdBody): boolean {
 
 export function canSwarmKind(type: string): boolean {
   return !!kinds.get(type);
+}
+
+/** Returns the GPU swarm mesh + shared instanced elite aura mesh for `type` so load-time warmup compiles their pipelines. */
+export function swarmWarmMeshes(type: string): Node[] {
+  const kind = kinds.get(type);
+  if (!kind) return [];
+  return [kind.mesh, ensureAuraMesh(1)];
 }
 
 /** Resets per-frame active counts for all baked swarm kinds and instanced elite auras. */

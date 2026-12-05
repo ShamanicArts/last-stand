@@ -348,7 +348,8 @@ export interface Profile {
   /** what the hero carries (I opens it anywhere; banked loot comes here first): `RUN.stores.inventory` items.
    *  Absent in a save from before it was split from the stash: `loot/stores.ts` shares that out once */
   inventory: Item[];
-  /** the village chest's: `RUN.stores.stash` items (more only where an old build banked into it) */
+  /** the village chest's: `RUN.stores.stash` items (more where an old build banked into it, or a bank or a trade
+   *  found both stores full: loot/stores.ts) */
   stash: Item[];
   /** bestReached: highest attempted normal wave per biome (including deaths); bestWave: best wave cleared in any biome; bestBanked: per biome, the best wave whose spoils were banked
    *  (the lobby's starting-wave range); kills and time (seconds) over every run, counted since save slots came */

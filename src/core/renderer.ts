@@ -350,15 +350,14 @@ let pixelCap = Infinity;
 /** the MSAA samples the quality level asks for, at one pixel per css px (`samplesOn` divides them by the screen's) */
 let askedSamples = 0;
 /**
- * The MSAA samples on a screen of `ratio` pixels per css px: the level's divided by it, to 4, 2 or none. A dense
- * screen's pixels are already as fine as its samples would make an edge, and its samples cost the most: High's 4
- * at a ratio of 3 is 2 at 1.5 and none at 3 (a laptop's 4K panel at 300% drew 6.1 Mpx with 4 samples a pixel, its
- * integrated GPU's frame 119 ms, trace 11CW-PY3R). The share of an edge smoothed per css px stays about the same.
+ * The MSAA samples on a screen of `ratio` pixels per css px: the level's divided by it, to 4 or none, the counts
+ * WebGPU draws (its 1 or 4: a 2 asked of the engine was drawn as one, and High and Medium drew no antialiasing at
+ * all). A dense screen's pixels are already as fine as its samples would make an edge, and its samples cost the
+ * most: High's 4 at a ratio of 2 is none past it (a laptop's 4K panel at 300% drew 6.1 Mpx with 4 samples a pixel,
+ * its integrated GPU's frame 119 ms, trace 11CW-PY3R).
  */
 function samplesOn(asked: number, ratio: number): number {
-  const share = asked / ratio;
-  if (share >= 4) return 4;
-  return share >= 2 ? 2 : 0;
+  return asked / ratio >= 2 ? 4 : 0;
 }
 /** Sets the scene's MSAA to the level's samples on this screen: the engine's. */
 function fitSamples(): void {

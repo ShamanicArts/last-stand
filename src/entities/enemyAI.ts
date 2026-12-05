@@ -5,7 +5,6 @@
 import { Vec3 } from '../engine/api/index.ts';
 import { syncCrowdUnder } from '../engine/crowd';
 import { G } from '../state';
-import { SWARM_AI } from './swarmTuning';
 import { DAMAGE_COLORS, FOE_SPACE, FRIENDLY_FIRE, partyScale, STRIKE_MOVING } from '../data/balance';
 import { foeFire, foesFire } from '../combat/foeFire';
 import { simulates } from '../net/role';
@@ -62,21 +61,21 @@ let _swarmThrowsAt = -1, _swarmThrows = 0;
 let _swarmBoltsAt = -1, _swarmBolts = 0;
 let _swarmSlamFxAt = -1, _swarmSlamFx = 0;
 function takeSwarmMeleeToken(): boolean {
-  if (!SWARM_AI.on || G.enemies.length < 100) return true;
+  if (G.enemies.length < 100) return true;
   if (_swarmSwingsAt !== G.time) { _swarmSwingsAt = G.time; _swarmSwings = 0; }
   if (_swarmSwings >= 14) return false;
   _swarmSwings++;
   return true;
 }
 function takeSwarmSlamToken(): boolean {
-  if (!SWARM_AI.on || G.enemies.length < 60) return true;
+  if (G.enemies.length < 60) return true;
   if (_swarmSlamsAt !== G.time) { _swarmSlamsAt = G.time; _swarmSlams = 0; }
   if (_swarmSlams >= 2) return false;
   _swarmSlams++;
   return true;
 }
 function takeSwarmThrowToken(what: 'lava' | 'vine'): boolean {
-  if (!SWARM_AI.on || G.enemies.length < 60) return true;
+  if (G.enemies.length < 60) return true;
   if (what === 'vine' ? activeVineCount() >= MAX_SWARM_VINES : activeLavaCount() >= MAX_SWARM_LAVA) return false;
   if (_swarmThrowsAt !== G.time) { _swarmThrowsAt = G.time; _swarmThrows = 0; }
   if (_swarmThrows >= 2) return false;
@@ -84,7 +83,7 @@ function takeSwarmThrowToken(what: 'lava' | 'vine'): boolean {
   return true;
 }
 function takeSwarmBoltToken(): boolean {
-  if (!SWARM_AI.on || G.enemies.length < 60) return true;
+  if (G.enemies.length < 60) return true;
   if (G.projectiles.length >= 48) return false;
   if (_swarmBoltsAt !== G.time) { _swarmBoltsAt = G.time; _swarmBolts = 0; }
   if (_swarmBolts >= 4) return false;
@@ -104,8 +103,8 @@ export function seek(e: Enemy, dx: number, dz: number, dist: number, speedMul = 
  *  up (`FOE_SPACE`), on the side it already passes on, as `steerClear` goes round a prop: a pack's back ones come
  *  round its front ones, and a quick one round a brute, closing on the hero from the sides. */
 function roundFoes(e: Enemy, way: { x: number; z: number }, reach: number, speed: number): void {
-  // In dense swarms (>=120 foes), skip quadratic tangent steering around packed neighbors; separation handles spreading.
-  const n = SWARM_AI.on ? G.enemies.length : 0;
+  // In dense swarms (>=150 foes), skip quadratic tangent steering around packed neighbors; separation handles spreading.
+  const n = G.enemies.length;
   if (n >= 150) return;
   const maxPasses = n >= 80 ? 1 : 2;
   let ux = way.x, uz = way.z;
@@ -240,7 +239,7 @@ const CORE_FX = {
       }
       _slamHits.length = 0;
     }
-    const heavySwarm = SWARM_AI.on > 0 && !boss && G.enemies.length >= 100;
+    const heavySwarm = !boss && G.enemies.length >= 100;
     if (_swarmSlamFxAt !== G.time) { _swarmSlamFxAt = G.time; _swarmSlamFx = 0; }
     _swarmSlamFx++;
     if (!heavySwarm || _swarmSlamFx <= 3) {
@@ -455,7 +454,7 @@ const CORE_AI: Record<string, (e: Enemy, dt: number) => void> = {
     // slight flanking so packs surround the player instead of forming a line (on open ground)
     const b = e.brain;
     b.flank ??= rand(-0.6, 0.6);
-    if (SWARM_AI.on && G.enemies.length >= 120) {
+    if (G.enemies.length >= 120) {
       chase(e);
       return;
     }

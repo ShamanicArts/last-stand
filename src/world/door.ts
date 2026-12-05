@@ -1,13 +1,22 @@
 // A house's door walked through (the houses of data/houses.ts: their cottages' doors in the village, world/village.ts,
-// and each room's own inside, world/rooms.ts): a frame of timber round it, a leaf of planks on ledges, strapped by
-// three iron hinges, a ring to pull and a lock plate. It stays shut: swung open as E was held, the leaf stood out at an
-// angle before a dark hole and read as broken (from play, "Don't have the door animation, remove it"); the hold's
-// prompt filling is all that moves. Each part merged into a mesh a material, in materials the place already has, so
-// nothing compiles. And the sign over a house's door, its name painted on a board hung from an iron arm.
+// and each room's own inside, world/rooms.ts), made as a joiner and a smith make one (from play: "lets make house doors
+// fancy from both in/out", the door read as a flat slab). A moulded frame of timber round it, its head capped and a
+// threshold at its foot; a leaf of grooved boards, each a body and a narrower face standing proud of it, so the joints
+// read as V-grooves in shadow (the boards' gaps once let the light behind through as thin bright lines). Seen from
+// outside its front is dressed by its house's style (`DoorStyle`), seen from inside its back to match it
+// (doorFaces.ts, its iron doorIron.ts). Only the face seen is dressed: the other is in a wall or the night beyond.
+// It stays shut: swung open as E was held, the leaf stood out at an angle before a dark hole and read as broken (from
+// play, "Don't have the door animation, remove it"); the hold's prompt filling is all that moves. Each part merged into
+// a mesh a material, in materials the place already has, so nothing compiles and nothing draws more. And the sign over
+// a house's door, its name painted on a board hung from an iron arm.
 import { Geometry, Material, mergeGeometries, Mesh, Node, Texture } from '../engine/api/index.ts';
 import * as shapes from '../engine/api/shapes/index.ts';
 import { canvasOf, ctx2d, textureFromCanvas } from '../core/textures';
+import type { DoorStyle } from '../data/houses';
 import { mulberry } from '../util';
+import { back, front } from './doorFaces';
+import { DOOR_LOOK } from './doorLook';
+import { LEAF, type LeafPlan, part } from './doorKit';
 import { boxWithUV } from './props';
 import { paintBoard, paintedFace } from './signPaint';
 
@@ -24,9 +33,9 @@ export interface Door {
 
 /**
  * How a door is hung: its opening's width and height (m), where its leaf stands in z (its back face), which side its
- * hinges are on (-1 left, 1 right, as seen from +z) and which way its iron and ring face (1 toward +z, -1 away: its
- * ledges are on the other face), and whether its frame stands round it on the wall's face (a room's has one; and its reveal lined, in
- * from the wall's hole by `lining`).
+ * hinges are on (-1 left, 1 right, as seen from +z), which of its faces looks out to +z, where it's seen from (its
+ * `front`, dressed by its `style`, outside a cottage; its ledged `back` inside a room), and whether its frame stands
+ * round it on the wall's face (and its reveal lined, in from the wall's hole by `lining`).
  */
 export interface DoorHang {
   wide: number; high: number; leafZ: number; hinge: 1 | -1;
@@ -34,30 +43,29 @@ export interface DoorHang {
   frameOut?: number;
   /** how tall its frame's head is (m): `FRAME.head` by default */
   head?: number;
-  faces: 1 | -1; frame: boolean;
+  face: 'front' | 'back'; frame: boolean;
+  /** how its front is dressed (its house's, data/houses): `strapped` by default */
+  style?: DoorStyle;
   /** how thick the boards lining the hole through the wall are, and how deep the hole (m): none if 0 */
   lining?: number; deep?: number;
 }
 
-/** the leaf: its planks' count, thickness and the gap between, its ledges' heights (shares of its height) */
-const LEAF = { planks: 5, thick: 0.045, gap: 0.006, ledges: [0.16, 0.5, 0.84] };
 /** the frame round the opening: its jambs' width, how far it stands out from the wall, its head's height and how far
- *  past the jambs it runs; its foot off the wall's face (in one plane with the plaster, it flickered against it) */
-const FRAME = { wide: 0.14, out: 0.11, head: 0.18, past: 0.06, off: 0.002 };
+ *  past the jambs it runs; its foot off the wall's face (in one plane with the plaster, it flickered against it); its
+ *  head's cap (how tall, how far it reaches out and past the head) and the bead down the jambs' inner edges; the
+ *  threshold under the leaf */
+const FRAME = { wide: 0.14, out: 0.11, head: 0.18, past: 0.06, off: 0.002, cap: { high: 0.045, out: 0.035, past: 0.03 },
+  bead: { wide: 0.026, proud: 0.012 }, sill: { high: 0.05, out: 0.04 }, stop: { wide: 0.04, deep: 0.02 } };
 
-/** A box `w` x `h` x `d` with its middle at (x, y, z), its uvs shifted by (u, v) so no two planks show one grain. */
-function part(w: number, h: number, d: number, x: number, y: number, z: number, u = 0, v = 0, grained = true): Geometry {
-  const g = boxWithUV(w, h, d, 0.5, grained);
-  if (u || v) {
-    const uv = g.attributes.uv;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + u, uv.getY(i) + v);
+
+/** A mesh of `parts` merged, in `material`, casting and taking shadows as asked, its uvs scaled by `uvs`. */
+function merged(parts: Geometry[], material: Material, cast: boolean, uvs: readonly [number, number] = [1, 1]): Mesh {
+  const geometry = mergeGeometries(parts.map((p) => (p.index ? p.toNonIndexed() : p)))!;
+  if (uvs[0] !== 1 || uvs[1] !== 1) {
+    const uv = geometry.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * uvs[0], uv.getY(i) * uvs[1]);
   }
-  return g.translate(x, y, z);
-}
-
-/** A mesh of `parts` merged, in `material`, casting and taking shadows as asked. */
-function merged(parts: Geometry[], material: Material, cast: boolean): Mesh {
-  const mesh = new Mesh(mergeGeometries(parts.map((p) => (p.index ? p.toNonIndexed() : p)))!, material);
+  const mesh = new Mesh(geometry, material);
   for (const p of parts) p.dispose();
   mesh.castShadow = cast;
   mesh.receiveShadow = true;
@@ -66,19 +74,48 @@ function merged(parts: Geometry[], material: Material, cast: boolean): Mesh {
 
 /** A door hung as `hang` says, in `M`. `seed` varies its planks' grain. */
 export function buildDoor(M: DoorMats, hang: DoorHang, seed = 1): Door {
-  const { wide, high, leafZ, hinge, faces } = hang;
+  const { wide, high, leafZ, hinge } = hang;
   const rng = mulberry(seed);
   const group = new Node();
   const lining = hang.lining ?? 0, deep = hang.deep ?? 0;
   const inW = wide - lining * 2, inH = high - lining, head = hang.head ?? FRAME.head;
-  // the frame: two jambs and a head over them, a hair off the wall's face, and the hole's reveal lined
+  const out = hang.frameOut ?? FRAME.out;
+  const iron: Geometry[] = [];
+  // the frame: two jambs, each beaded down its inner edge, a head over them under a moulded cap, a threshold, a hair
+  // off the wall's face, and the hole's reveal lined
   if (hang.frame) {
-    const out = hang.frameOut ?? FRAME.out;
     const z = FRAME.off + out / 2, left = inW / 2;
+    const lintel = head - FRAME.cap.high;
     const frame = [
       ...[-1, 1].map((s) => part(FRAME.wide, inH, out, s * (left + FRAME.wide / 2), inH / 2, z, rng(), rng())),
-      part(inW + (FRAME.wide + FRAME.past) * 2, head, out + 0.02, 0, inH + head / 2, z + 0.01, rng(), rng()),
+      part(inW + (FRAME.wide + FRAME.past) * 2, lintel, out + 0.02, 0, inH + lintel / 2, z + 0.01, rng(), rng()),
+      // (its cap, reaching out over the head and past its ends, a drip to throw the rain clear)
+      part(inW + (FRAME.wide + FRAME.past + FRAME.cap.past) * 2, FRAME.cap.high, out + 0.02 + FRAME.cap.out,
+        0, inH + lintel + FRAME.cap.high / 2, z + 0.01 + FRAME.cap.out / 2, rng(), rng()),
+      // (a fillet under the cap's front, a step between the head and it)
+      part(inW + (FRAME.wide + FRAME.past) * 2 + 0.02, 0.018, out + 0.02 + FRAME.cap.out * 0.5,
+        0, inH + lintel - 0.009 + 0.0005, z + 0.01 + FRAME.cap.out * 0.25, rng(), rng()),
     ];
+    // (the beads down the jambs and across under the head, on the frame's face by the opening)
+    const bead = FRAME.bead;
+    const beadZ = FRAME.off + out + bead.proud / 2;
+    for (const s of [-1, 1]) frame.push(part(bead.wide, inH - 0.002, bead.proud, s * (left + bead.wide / 2 + 0.004), inH / 2, beadZ, rng(), rng()));
+    frame.push(part(inW + 0.008 + bead.wide * 2, bead.wide, bead.proud, 0, inH + bead.wide / 2 + 0.004, beadZ + 0.0015, rng(), rng()));
+    // (the threshold across the foot, the leaf standing on it, a little narrower than the jambs: in one plane with
+    // their sides, it fought; through a lined hole, on through the wall under the leaf)
+    const sill = FRAME.sill;
+    frame.push(part(inW + FRAME.wide * 2 - 0.02, sill.high, out + sill.out, 0, sill.high / 2, z + sill.out / 2 + 0.001,
+      rng(), rng()));
+    if (lining > 0) frame.push(part(inW - 0.004, sill.high - 0.002, deep - 0.004, 0, sill.high / 2 - 0.001, -deep / 2,
+      rng(), rng()));
+    // (the stop the leaf shuts against, behind its edges and head: with none, the light behind it showed through the
+    // gap round the leaf as a thin bright line down its latch side)
+    const stopZ = hang.leafZ - FRAME.stop.deep / 2 - 0.001;
+    for (const s of [-1, 1]) {
+      frame.push(part(FRAME.stop.wide, inH - sill.high, FRAME.stop.deep, s * (inW / 2 - FRAME.stop.wide / 2 + 0.012),
+        sill.high + (inH - sill.high) / 2, stopZ, rng(), rng()));
+    }
+    frame.push(part(inW, FRAME.stop.wide, FRAME.stop.deep, 0, inH - FRAME.stop.wide / 2 + 0.012, stopZ, rng(), rng()));
     if (lining > 0) {
       // (each board a millimetre off the hole's faces, and stopped short of the frame: in one plane, they fought)
       const d = deep - FRAME.off * 2, zc = -deep / 2;
@@ -88,43 +125,31 @@ export function buildDoor(M: DoorMats, hang: DoorHang, seed = 1): Door {
     }
     group.add(merged(frame, M.frame, true));
   }
-  // the leaf, on its hinges' line at the hinge side's edge, its planks across from it
+  // the leaf, on its hinges' line at the hinge side's edge, standing on the threshold, its boards across from it
+  const foot = hang.frame ? FRAME.sill.high : 0.004;
   const pivot = new Node();
-  const leafW = inW - 0.012, leafH = inH - 0.008;
-  pivot.position.set(hinge * leafW / 2, 0.004, leafZ + LEAF.thick / 2);
+  const leafW = inW - 0.012, leafH = inH - foot - 0.004;
+  pivot.position.set(hinge * leafW / 2, foot, leafZ + LEAF.thick / 2);
   group.add(pivot);
   const fromHinge = (x: number): number => -hinge * x;
-  const planks: Geometry[] = [];
-  const each = (leafW - LEAF.gap * (LEAF.planks - 1)) / LEAF.planks;
-  for (let k = 0; k < LEAF.planks; k++) {
-    const x = each / 2 + k * (each + LEAF.gap);
-    // (each a little proud or sunk of the next, as hand-split boards are: never in one plane where they meet)
-    const z = (rng() - 0.5) * 0.006;
-    planks.push(part(each, leafH, LEAF.thick, fromHinge(x), leafH / 2, z, rng() * 3, rng() * 3));
+  const wood: Geometry[] = [];
+  const each = leafW / LEAF.planks;
+  const body = LEAF.thick - LEAF.proud;
+  // (a panelled leaf is its frame and panels alone, doorFaces.ts: no boards)
+  const boards = hang.style === 'panelled' ? 0 : LEAF.planks;
+  for (let k = 0; k < boards; k++) {
+    const x = fromHinge(each * (k + 0.5));
+    const wander = (rng() - 0.5) * 2 * LEAF.wander;
+    const u = rng() * 3, v = rng() * 3;
+    // (its body butting the next, its face narrower and standing proud toward +z: the joint a groove in shadow)
+    wood.push(part(each - 0.0005, leafH, body, x, leafH / 2, -LEAF.thick / 2 + body / 2 + wander, u, v));
+    wood.push(part(each - LEAF.groove, leafH - 0.004, LEAF.proud, x, leafH / 2, LEAF.thick / 2 - LEAF.proud / 2 + wander, u, v));
   }
-  // its ledges across its back, the face its iron isn't on
-  const back = -faces * (LEAF.thick / 2 + 0.014);
-  for (const share of LEAF.ledges) planks.push(part(leafW - 0.08, 0.11, 0.028, fromHinge(leafW / 2), leafH * share, back, rng(), rng()));
-  pivot.add(merged(planks, M.leaf, true));
-  // its iron: three strap hinges from the hinge edge most of the way across, each ending in a spade, riveted; a ring
-  // to pull on a round plate, and a lock plate under it, on the face seen from where he stands to go through it
-  const face = faces * (LEAF.thick / 2 + 0.004 + 0.003);
-  const iron: Geometry[] = [];
-  for (const share of LEAF.ledges) {
-    const y = leafH * share, long = leafW * 0.72;
-    iron.push(part(long, 0.05, 0.008, fromHinge(long / 2), y, face, 0, 0, false));
-    // (its spade: a wider square turned on its corner, a hair prouder than the strap: in one plane, they fought)
-    const spade = part(0.075, 0.075, 0.011, 0, 0, 0, 0, 0, false).rotateZ(Math.PI / 4).translate(fromHinge(long), y, face);
-    iron.push(spade);
-    for (let r = 0.08; r < long - 0.04; r += 0.16) iron.push(part(0.018, 0.018, 0.012, fromHinge(r), y, face + 0.004, 0, 0, false));
-    // (the hinge's knuckle round the pin, at the edge)
-    iron.push(shapes.cylinder(0.017, 0.017, 0.09, 8).translate(0, y, 0));
-  }
-  const handleX = fromHinge(leafW - 0.13), handleY = Math.min(1.02, leafH * 0.52);
-  iron.push(shapes.cylinder(0.045, 0.045, 0.01, 14).rotateX(Math.PI / 2).translate(handleX, handleY, face));
-  iron.push(shapes.torus(0.055, 0.009, 6, 16).translate(handleX, handleY - 0.05, face + faces * 0.012));
-  iron.push(part(0.07, 0.12, 0.008, handleX, handleY - 0.2, face, 0, 0, false));
-  pivot.add(merged(iron, M.iron, true));
+  const plan: LeafPlan = { wide: leafW, high: leafH, at: fromHinge, face: LEAF.thick / 2 + LEAF.wander, rng };
+  if (hang.face === 'front') front(plan, hang.style ?? 'strapped', wood, iron);
+  else back(plan, hang.style ?? 'strapped', wood, iron);
+  pivot.add(merged(wood, M.leaf, true, DOOR_LOOK.uvs.grain));
+  pivot.add(merged(iron, M.iron, true, DOOR_LOOK.uvs.dents));
   return { group, top: inH + (hang.frame ? head : 0) };
 }
 
@@ -160,4 +185,3 @@ export function doorSign(name: string, board: Material, iron: Material, face: (m
   g.add(body, front, ironMesh);
   return g;
 }
-

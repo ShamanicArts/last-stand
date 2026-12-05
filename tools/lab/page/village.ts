@@ -326,6 +326,7 @@ async function villageChecked(lab: Lab, options: VillageOptions): Promise<Report
     wallsStayWhole: () => wallsStayWhole(lab, options.canary),
     blendedOrderSteady: async () => (await import('./villageOrderSteady')).blendedOrderSteady(lab, options.canary),
     columnsNotCut: async () => (await import('./villageColumnCut')).columnsNotCut(lab, options.canary),
+    curbsShownAgain: async () => (await import('./villageCurbsShown')).curbsShownAgain(lab, options.canary),
     stepPlainAtNight: async () => (await import('./villageStepNight')).stepPlainAtNight(lab, options.canary),
     eavesClosed: () => eavesClosed(lab, options.canary),
     training: () => training(lab, options.canary),

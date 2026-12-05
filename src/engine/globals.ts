@@ -118,6 +118,13 @@ export const TUNE = tunable('rust', {
    *  blood round the screen's edges. The S25 drew the hall with every pixel a flat grey in 3.5 ms and with nothing
    *  drawn in 1.6 (3Y13-3DNP), where 100 frames a second on a throttled phone leaves 4.2 for the whole frame */
   direct: 1,
+  /** whether the scene is drawn straight onto the screen is the page's to switch, made aside (`plainSet.ts`): the
+   *  engine fits it only where the scene is the screen's size, and fitted at once as a Resolution or a level changed
+   *  the scene's size, every pipeline of the other making compiled with its draws left out (from the owner, Very
+   *  low at 25% to High at 100%: "plain white, then slowly showing things"; `lab levelswitch`: 2,828 draws left out
+   *  over 242 frames). So it's asked for only where the scene will be the screen's size, and the size that would end
+   *  it is held while the frame of light's making is made aside. 0: the engine fits it at once, its canary */
+  directAside: 1,
   /** a frame drawn over a still scene (a paused game's UI changed: `core/stillFrame.ts`) lays a kept picture of
    *  the scene onto the screen where the scene is drawn straight onto it (Bulwark's gpu/kept.rs), in place of
    *  drawing the scene again: there's no frame of light to grade again there, and under the pause menu every change

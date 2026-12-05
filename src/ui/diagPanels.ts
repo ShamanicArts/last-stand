@@ -68,17 +68,25 @@ function paintGraph(d: string, colour: string, w: number, h: number) {
 
 interface Row { label: Panel; value: RunLine }
 interface Perf {
-  root: Panel; head: Panel; fps: Panel; unit: Panel; ms: RunLine; graph: Panel; top: Panel; mid: Panel;
+  root: Panel; head: Panel; fps: Panel; unit: Panel; times: Panel; ms: RunLine; p95: RunLine; graph: Panel;
+  top: Panel; mid: Panel;
   sub: RunLine; list: Panel; rows: Row[]; gpu: Panel; copy: RunLine; hovered: boolean;
 }
 
 function makePerf(column: Panel, page: HTMLElement): Perf {
   const root = new Panel(column, { border: 1, shrink: 1, minHeight: 0, direction: 'column' }, { ...FRAME_LOOK });
   scrolls(root);
-  const head = new Panel(root, { direction: 'row', alignItems: 'baseline', gap: 5 });
-  const fps = new Panel(head);
-  const unit = new Panel(head);
-  const ms = new RunLine(head, { grow: 1, justify: 'end', wrap: false });
+  const head = new Panel(root, { direction: 'row', alignItems: 'start', gap: 5 });
+  // (the frame rate and its unit keep their words' width, and the timings stand in two lines at the top right,
+  // "15.6 ms" over "P95 80.0": in one line beside them, the rate said to a tenth under 20 ("12.0") took the row
+  // past the overlay's width, and the kit squeezed its box and drew its digits narrowed, from play: "FPS <20
+  // shows in another style")
+  const rate = new Panel(head, { direction: 'row', alignItems: 'baseline', gap: 5, shrink: 0 });
+  const fps = new Panel(rate, { shrink: 0 });
+  const unit = new Panel(rate, { shrink: 0 });
+  const times = new Panel(head, { direction: 'column', alignItems: 'end', grow: 1 });
+  const ms = new RunLine(times, { justify: 'end', wrap: false });
+  const p95 = new RunLine(times, { justify: 'end', wrap: false });
   const graph = new Panel(root, { position: 'relative', height: GRAPH_H, margin: [6, 0, 0, 0] });
   const top = new Panel(graph, { position: 'absolute', inset: [2, 0, 'auto', 'auto'] });
   const mid = new Panel(graph, { position: 'absolute', inset: [21, 0, 'auto', 'auto'] });
@@ -92,14 +100,16 @@ function makePerf(column: Panel, page: HTMLElement): Perf {
   });
   const gpu = new Panel(root, { margin: [5, 0, 0, 0] });
   const copy = new RunLine(root, { margin: [4, 0, 0, 0] });
-  const perf: Perf = { root, head, fps, unit, ms, graph, top, mid, sub, list, rows, gpu, copy, hovered: false };
+  const perf: Perf = {
+    root, head, fps, unit, times, ms, p95, graph, top, mid, sub, list, rows, gpu, copy, hovered: false,
+  };
   pressable({ panel: root, mirror: page as unknown as HTMLButtonElement, shows: (state) => {
     perf.hovered = state !== 'none';
   } });
   standIn(page, root);
   // (the parts a measure reads or a finger takes, where they're drawn)
   const parts: [string, Panel][] = [
-    ['.pf-head', head], ['[data-p="fps"]', fps], ['.pf-ms', ms.panel], ['.pf-graph', graph], ['.pf-sub', sub.panel],
+    ['.pf-head', head], ['[data-p="fps"]', fps], ['.pf-ms', times], ['.pf-graph', graph], ['.pf-sub', sub.panel],
     ['dl', list], ['.pf-gpu', gpu], ['.pf-copy', copy.panel],
   ];
   for (const [selector, panel] of parts) standIn(part(page, selector), panel);
@@ -122,13 +132,18 @@ function followPerf(perf: Perf, page: HTMLElement): void {
     ? { width: 'auto', padding: [5, 8], direction: 'row', wrap: true, alignItems: 'center', gap: [8, 0] }
     : { width: WIDTH, padding: [9, 11, 8, 11], direction: 'column', wrap: false, alignItems: 'stretch', gap: 0 });
   const fpsSize = mini ? 22 : 26;
-  perf.fps.style({ minWidth: mini ? 2 * chWidth(fpsSize) : 0 });
+  const fpsText = part(page, '[data-p="fps"]').textContent ?? '';
+  // (mini keeps two digits' room, so the graph stands still as the rate changes, and as many as it says: at two,
+  // "12.0" was cut to "12")
+  perf.fps.style({ minWidth: mini ? Math.max(2, fpsText.length) * chWidth(fpsSize) : 0 });
   // (white, as main's `#perf b` outranks the frame rate's colour, `.pf-head > b`: the graph alone takes it)
-  perf.fps.say(part(page, '[data-p="fps"]').textContent ?? '', { ...MONO, size: fpsSize, line: 1, weight: 700,
+  perf.fps.say(fpsText, { ...MONO, size: fpsSize, line: 1, weight: 700,
     color: '#fff' }, mini ? 'right' : undefined);
   perf.unit.say('FPS', { ...MONO, size: 10, spacing: 1.5, color: INK_DIM });
-  perf.ms.panel.show(!mini);
-  perf.ms.set(runsOf(part(page, '.pf-ms'), DIM, styleOf));
+  perf.times.show(!mini);
+  const reading = (key: string): string => part(page, `[data-p="${key}"]`).textContent ?? '';
+  perf.ms.set([{ text: reading('ms'), style: BOLD }, { text: ' ms', style: DIM }]);
+  perf.p95.set([{ text: 'P95 ', style: DIM }, { text: reading('p95'), style: BOLD }]);
   const [graphW, graphH] = mini ? MINI_GRAPH : [WIDTH - 2 - 22, GRAPH_H];
   perf.graph.style({ width: graphW, height: graphH, margin: mini ? 0 : [6, 0, 0, 0] });
   const d = part(page, '.pf-line').getAttribute('d') ?? '';

@@ -112,7 +112,7 @@ export interface RunSummary {
   training?: boolean;
   outcome: 'dead' | 'banked'; wave: number; score: number; kills: number; bag: Item[];
   /** banked: the items the inventory had no room for, in the stash, and those neither had room for, on the floor */
-  toStash?: Item[]; floor?: Item[]; note?: string;
+  toStash?: Item[]; over?: number; note?: string;
   /** shown with the run still going on for others (co-op): its button watches them */
   watch?: boolean;
 }
@@ -684,7 +684,7 @@ function finishLocal(kind: 'banked' | 'dead', note?: string): void {
   aleRunEnds();
   const rec = G.profile.records;
   ui.hideDecision();
-  let extra: { toStash?: Item[]; floor?: Item[] } = {};
+  let extra: { toStash?: Item[]; over?: number } = {};
   if (!r.training && kind === 'banked') {
     // banking unlocks this wave as a start; dying does not
     const best = rec.bestBanked;

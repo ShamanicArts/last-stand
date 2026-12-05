@@ -422,22 +422,15 @@ async function cost(lab: Lab): Promise<Found> {
   return { lines: [line], problems };
 }
 
-/** Exercises real fight ticks above the Bulwark threshold and checks that foes move. */
+/** Exercises real fight ticks through the unified Bulwark WASM simulation and checks that foes move. */
 async function wasmCrowd(lab: Lab, canary: boolean): Promise<Found> {
   const swarm = await loadSwarm?.();
-  if (!swarm) return { lines: ['wasm: engine path unavailable'], problems: ['wasm: no Bulwark swarm tuning'] };
-  const tuning = swarm.SWARM_WASM;
+  if (!swarm) return { lines: ['wasm: engine path unavailable'], problems: ['wasm: no Bulwark swarm simulation'] };
   await setUp(lab);
   const foes = await ringOf(lab, 'husk', 64, 7, START[0], START[1]);
-  const saved = tuning.on;
   const before = foes.map((foe) => foe.pos.clone());
   let ticks = 0;
-  try {
-    tuning.on = canary ? 0 : 1;
-    await lab.step(24, undefined, () => { if (swarm.wasmSeparatedThisTick()) ticks++; });
-  } finally {
-    tuning.on = saved;
-  }
+  await lab.step(24, undefined, () => { if (!canary && swarm.wasmSeparatedThisTick()) ticks++; });
   const advanced = foes.filter((foe, index) => foe.pos.distanceTo(before[index]) > 0.1).length;
   const finite = foes.every((foe) => Number.isFinite(foe.pos.x) && Number.isFinite(foe.pos.z));
   const problems: string[] = [];

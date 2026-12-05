@@ -31,6 +31,8 @@ import { buildFire, emberMat, type FireLog } from './fire';
 import { boxWithUV, mergeStill, staticShadow, type BiomeLook, type Updater } from './props';
 import { Wall } from './wall';
 import { buildDoor, type Door } from './door';
+import { doorIronMaterial, doorLeafMaterial } from './doorLook';
+import { glowingDoor } from './doorGlow';
 import { liveFlames } from './candleFlames';
 import {
   CANDLE_FLAME, CHAMBERSTICK, chamberstickGeometry, fingerLoopGeometry, flameGeometry, spilledWax, taperWax, taperWick,
@@ -167,6 +169,8 @@ export interface Mats {
   glow: UnlitMaterial;
   glass: LitMaterial; paper: LitMaterial; leather: LitMaterial;
   rug: LitMaterial; dark: LitMaterial;
+  /** the door's own look, painted and hammered (world/doorLook.ts) */
+  doorLeaf: LitMaterial; doorIron: LitMaterial;
 }
 
 function makeMats(): Mats {
@@ -176,6 +180,8 @@ function makeMats(): Mats {
     timber: new LitMaterial({ ...pbrMaterialMaps(wood(), 1, 1), color: 0x4a3222 }),
     panel: new LitMaterial({ ...pbrMaterialMaps(wood(), 1, 1), color: 0x6e4a2e }),
     oak: new LitMaterial({ ...pbrMaterialMaps(wood(), 1, 1), color: 0x8a6440 }),
+    doorLeaf: doorLeafMaterial(),
+    doorIron: doorIronMaterial(),
     stone: new LitMaterial({ ...pbrMaterialMaps(ashlar(21, 6, 3), 1, 1.1), color: 0xb0a090 }),
     hearthStone: new LitMaterial({ ...pbrMaterialMaps(flagstone(47, 5), 1, 1), color: 0x807468 }),
     iron: new LitMaterial({ color: 0x222024, metalness: 0.85, roughness: 0.6 }),
@@ -428,10 +434,12 @@ function shell(g: Node, M: Mats, id: RoomId, wall: Wall): { sides: { group: Node
     // and sill. (Its jambs stood half into the wall's thickness, their faces in one plane with the plaster's beside the
     // hole and under its head, which flickered against them seen from inside, from play)
     if (w.door) {
-      door = buildDoor({ frame: M.timber, leaf: M.oak, iron: M.iron }, {
-        wide: DOOR.half * 2, high: DOOR.high, leafZ: -0.12, hinge: 1, faces: 1, frame: true, lining: 0.03, deep: t,
+      door = buildDoor({ frame: M.timber, leaf: M.doorLeaf, iron: M.doorIron }, {
+        wide: DOOR.half * 2, high: DOOR.high, leafZ: -0.12, hinge: 1, face: 'back', style: HOUSES[id].door, frame: true, lining: 0.03, deep: t,
       }, 3 + ROOM_IDS.indexOf(id));
       side.add(door.group);
+      // (one room shows at a time, so its door glows in the rooms' shared look: world/doorGlow.ts)
+      glowingDoor(`${id}Out`, M.doorLeaf, M.doorIron);
     }
     for (const x of w.windows) {
       box(side, WINDOW.half * 2, WINDOW.high - WINDOW.low, 0.03, x, WINDOW.low, -t / 2, M.glass, false).castShadow = false;

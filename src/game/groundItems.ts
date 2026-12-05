@@ -13,7 +13,6 @@ import { sfx } from '../core/audio';
 import { ARENA, RUN } from '../data/balance';
 import { CLASSES } from '../data/classes/index';
 import { basesFor, itemPower, newItemId, rarityIndex, rarityOf } from '../loot/items';
-import { takeForFloor } from '../loot/profile';
 import { groundHeight } from '../world/ground';
 import { resolveWorld } from '../world/collision';
 import { project, floatText, onLayout } from '../ui/floaters';
@@ -282,10 +281,6 @@ export function throwItem(item: Item, at?: { x: number; z: number }): void {
   net?.dropped(d);
   emit('itemThrown', item);
 }
-
-/** Banked items neither store had room for (`bankItems` in loot/profile.ts) thrown about the hero as the lobby is
- *  entered (main.ts `enterMenu`): the floor's as anything thrown is, for its time (`LASTS`) and till a run starts. */
-export function throwPending(): void { for (const it of takeForFloor()) throwItem(it); }
 
 /** Show or clear the world-space drop landing preview ghost while dragging an item over the game field. */
 export function previewDrop(item: Item | null, at?: { x: number; z: number } | null): void {

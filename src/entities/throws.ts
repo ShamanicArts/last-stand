@@ -16,7 +16,6 @@
 import { Node, Vec3 } from '../engine/api/index.ts';
 import { syncCrowdUnder } from '../engine/crowd';
 import { G } from '../state';
-import { SWARM_AI } from './swarmTuning';
 import { ENEMIES, type EnemyId } from '../data/enemies';
 import { hurtPlayer, type Attacker } from '../combat/damage';
 import { addEffect, telegraph, lavaPool, shockwave } from '../fx/effects';
@@ -261,7 +260,7 @@ function lavaBurns(def: ThrowDef, at: Vec3, damage: number, by: Attacker, thrown
 export function vineAt(kind: EnemyId, ox: number, oz: number, angle: number, length: number): void {
   const def = ENEMIES[kind].throws;
   if (!def) return;
-  const swarm = SWARM_AI.on > 0 && G.enemies.length >= 60;
+  const swarm = G.enemies.length >= 60;
   const [speed, reach, hold] = def.creep ?? [13, 0.6, 1.5];
   const dx = Math.sin(angle), dz = Math.cos(angle);
   const vine = groundVine(ox, oz, dx, dz, length, VINE.bark, VINE.sap, swarm);
@@ -320,8 +319,8 @@ export function vineAt(kind: EnemyId, ox: number, oz: number, angle: number, len
  *  legs, kept at his feet, and fallen off as he's let go (his own game's hold, which a dash ends; a partner's copy's
  *  by the time it holds), or the vine is `cut`. */
 export function coilRound(p: Player, hold: number, cut: () => boolean): void {
-  if (SWARM_AI.on && activeCoils.has(p)) return;
-  if (SWARM_AI.on) activeCoils.add(p);
+  if (activeCoils.has(p)) return;
+  activeCoils.add(p);
   const c: Vine = coils(COILS.high, VINE.bark, VINE.sap);
   G.scene.add(c.mesh);
   const until = G.time + hold;

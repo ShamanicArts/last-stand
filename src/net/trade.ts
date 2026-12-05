@@ -20,9 +20,9 @@ import { RUN, TRADE } from '../data/balance';
 import { saveProfile } from '../loot/profile';
 import { saveSlot } from '../loot/saveSlots';
 import { applySwap, cleanOffer, offerProblem, swapProblem, tradeLocked } from '../loot/trade';
+import { keepOverInventory } from '../loot/stores';
 import { ilvlReached, legalFrom } from '../loot/legal';
 import { LEGAL } from '../data/legal';
-import { throwItem } from '../game/groundItems';
 import { netLog } from './netlog';
 import { onMessages } from './messages';
 import type { Player } from '../entities/player';
@@ -373,9 +373,9 @@ function done(id: string, revs: unknown): void {
   const p = same ? G.profile : accept.profile;
   if (!same) netLog(`trade ${id}: the hero changed under it`);
   const added = applySwap(p, accept.give, accept.get);
-  // (more than the inventory holds, an item picked off the floor meanwhile: the newest of the trade at our feet)
-  const over = p.inventory.length - RUN.stores.inventory;
-  if (over > 0) for (const it of p.inventory.splice(0, over)) throwItem(it);
+  // (more than the inventory holds, an item picked off the floor meanwhile: the newest of the trade into the stash,
+  // over its size if need be; never on the floor, where it would run out)
+  keepOverInventory(p, RUN.stores.inventory);
   saveProfile(p, accept.slot);
   lock();
   const got = added.length, gave = accept.give.length;

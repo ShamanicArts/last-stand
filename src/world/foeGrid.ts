@@ -2,7 +2,6 @@
 // friendly-fire line checks (`foeInLine`), and projectile queries (`foeMet`, `strikeFoes`, `foresee`,
 // `findTarget`) into bounded O(N) cell sweeps with zero per-frame heap allocations.
 import { G } from '../state';
-import { SWARM_AI } from '../entities/swarmTuning';
 import { FOE_SPACE } from '../data/balance';
 import type { Enemy } from '../entities/enemy';
 
@@ -238,7 +237,7 @@ export function separateFoeGrid(
 
   // Dense-swarm fast-path (>=120 foes): skip O(K^2) insertion sort, drop to 1-2 passes, and cap per-foe checks
   // so 500-1000 foes packed into a tight mosh pit stay O(N) instead of going quadratic.
-  if (SWARM_AI.on && count >= 120) {
+  if (count >= 120) {
     const swarmPasses = count >= 240 ? 1 : Math.min(passes, 2);
     const maxNeighbors = count >= 300 ? 14 : 24;
     for (let pass = 0; pass < swarmPasses; pass++) {

@@ -45,11 +45,15 @@ import { endFlight, flewFrom, flightLegs, flyTo, takeFlight, whereFlown, type Fl
 import { PLANTED, plantOverVillage } from './perfFly';
 import { waveCome, waveLine, type WaveCome } from './perfWave';
 import { bodyCensus, censusLines } from './bodyRecords';
+import type { EnemyId } from '../../../src/data/enemies';
+import { crowdComing, foesSeen, type Coming, type Seen } from './perfComing';
 
 /** three's renderer as a tree before #973 has it (an A/B's other commit): its render, which this tree hasn't got */
 type ThreesRender = { render?: (scene: Node, camera: Camera) => unknown };
 
 export interface PerfOptions {
+  /** `--foes` of this one kind risen in a block ahead and walking at the hero, timed as they come (`perfComing.ts`) */
+  coming?: EnemyId;
   /** partners walking round the hero (`perfPartners.ts`), a party's others: 0 to 3 */
   partners?: number;
   biome: BiomeId;
@@ -115,6 +119,11 @@ interface Device {
 const AIM_AHEAD = 8;
 /** the frames timed before the first press, the foes coming, and the canary's frames each way */
 const BEFORE_FRAMES = 60;
+/** the frames timed as a `--coming` crowd walks at the hero and closes round him */
+const COMING_FRAMES = 240;
+/** the least share of a `--coming` crowd the median frame must see: of thousands closing round the hero, a few
+ *  pushed out past an edge (28 of 2000 on #1149's base) aren't a scene of foes out of view */
+const COMING_SEEN = 0.99;
 const CANARY_FRAMES = 60;
 /** the canary's costs: the hero's update made this much slower a frame (ms), and the scene drawn twice */
 const CANARY_MS = 2;
@@ -622,6 +631,35 @@ async function castPhases(lab: Lab, options: PerfOptions, aim: Vec3): Promise<{ 
   return { phases, uncast };
 }
 
+/** A `--coming` crowd timed as it walks at the hero, with how many of it the camera saw: the least in a frame and the
+ *  median. Under `COMING_SEEN` of it seen in the median frame is a problem: not the crowd in view it says it is. */
+async function comingPhase(lab: Lab, crowd: Coming, kind: EnemyId, lines: string[],
+  problems: string[]): Promise<Phase> {
+  const seen: number[] = [];
+  const alive: number[] = [];
+  let first: Seen | null = null;
+  const phase = await timePhase(lab, `${crowd.foes.length} ${kind}s coming`, COMING_FRAMES, () => {
+    const count = foesSeen(crowd.foes);
+    first ??= count;
+    seen.push(count.seen);
+    alive.push(count.alive);
+    return {};
+  });
+  const seenMedian = quantile(seen.toSorted((a, b) => a - b), 0.5);
+  const aliveMedian = quantile(alive.toSorted((a, b) => a - b), 0.5);
+  lines.push(`in the camera's view: ${Math.min(...seen)} at least, ${seenMedian} in the median frame, of `
+    + `${aliveMedian} alive, the top view's zoom ${crowd.zoom.toFixed(2)} (1: the game's own)`);
+  if (first) lines.push(`  the first frame's unseen, past each edge: ${edgesPast(first)}`);
+  if (seenMedian < aliveMedian * COMING_SEEN) problems.push(`the crowd was not all in view: ${seenMedian} of ${aliveMedian}`);
+  return phase;
+}
+
+/** How many foes a frame left past each of the view's edges. */
+function edgesPast(seen: Seen): string {
+  const { left, right, top, bottom } = seen.past;
+  return `left ${left}, right ${right}, top ${top}, bottom ${bottom}`;
+}
+
 /** The hero standing in the village, then walking ahead and to his side, each a phase. */
 async function villagePhases(lab: Lab): Promise<Phase[]> {
   const half = VILLAGE_FRAMES / 2;
@@ -960,6 +998,8 @@ async function perfAtQuality(lab: Lab, options: PerfOptions): Promise<Report> {
   const crowd = options.crowd ?? 1;
   const crowdBack = crowd > 1 ? (await import('./crowdTimes')).moreMayStand(crowd) : () => {};
   if (!options.lobby && !options.village && options.wave) come = await waveCome(lab, options.wave, crowd);
+  let crowdOf: Coming | null = null;
+  if (options.coming) crowdOf = await crowdComing(lab, options.coming, options.foes);
   else if (!options.lobby && !options.village && options.foes) await foesAhead(lab, options.biome, options.foes);
   party = options.partners ? (await import('./perfPartners')).addPartners(options.partners) : null;
   const times = options.particles ?? 1;
@@ -994,6 +1034,7 @@ async function perfAtQuality(lab: Lab, options: PerfOptions): Promise<Report> {
     const { phases, uncast } = options.parts ? { phases: [], uncast: [] }
       : spun ? { phases: spun.phases, uncast: [] }
       : options.village ? { phases: await villagePhases(lab), uncast: [] }
+      : crowdOf ? { phases: [await comingPhase(lab, crowdOf, options.coming!, lines, problems)], uncast: [] }
       : await castPhases(lab, options, aim);
     for (const phase of phases) {
       lines.push(...phaseLines(phase, options.device), ...(options.frames ? frameLines(phase) : []));
@@ -1027,6 +1068,7 @@ async function perfAtQuality(lab: Lab, options: PerfOptions): Promise<Report> {
     unmultiplied();
     unbudgeted();
     crowdBack();
+    crowdOf?.back();
     party?.remove();
     party = null;
   }

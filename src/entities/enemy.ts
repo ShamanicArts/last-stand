@@ -101,10 +101,10 @@ import { writeLookInputs, writePoseInputs } from './models/pose/inputs';
 import type { CrowdBody } from '../engine/crowd';
 import { crowdFar, joinCrowd, leaveCrowd } from './models/crowd';
 import {
-  borrowRig, ensureKindTemplate, releaseAllRigs, releaseRig, type PooledRig,
+  beginRigPoolFrame, borrowRig, ensureKindTemplate, releaseAllRigs, releaseRig, type PooledRig, type RigBorrowMode,
 } from './models/rigPool';
 import {
-  SWARM_GPU, beginSwarmFrame, canSwarmKind, clearSwarm, endSwarmFrame, ensureSwarmKind, isFeaturedLive,
+  beginSwarmFrame, canSwarmKind, clearSwarm, endSwarmFrame, isFeaturedLive,
   pushSwarmAura, pushSwarmFoe, selectFeaturedLive,
 } from './models/swarmBank';
 import { isSwarmWasmActive, stepSwarmWasm, wasmFlowMatches } from './swarmWasm';
@@ -285,28 +285,30 @@ export class Enemy {
   /** an encounter's main boss warded by its guards (`BossKitDef.ward`, told by enemyAI's `bossWard` fx) */
   warded = false;
 
-  /** Owned permanent model (bosses, guards, heroes, dummies, training, standIns) vs null for rigless ECS swarm foes. */
+  /** Owned permanent model for bespoke entities (bosses, guards, dummies, training, standIns); null for pooled wave foes. */
   private readonly ownModel: Model | null;
   private readonly ownObj: Node | null;
-  /** Template model fallback for metadata reads on rigless ECS foes. */
+  /** Template model fallback for metadata reads on pooled foes. */
   private readonly tplModel: Model | null;
-  /** Live presentation rig borrowed from `RigPool` while featured/outlined/tossed (null for 98% of swarm foes). */
+  /** Live presentation rig borrowed from `RigPool` while featured/outlined/tossed/ragdolling. */
   private rig: PooledRig | null = null;
-  /** Lightweight detached node returned by `obj` when rigless (never added to `G.scene`). */
+  /** Lightweight detached node returned by `obj` while rendered in the GPU swarm batch (never added to `G.scene`). */
   private readonly stubObj = new Node();
-  /** True for pure data-only ECS swarm foes that borrow rigs lazily instead of owning an 80-node scene tree. */
-  readonly ecsMode: boolean;
+  /** True for wave foes whose presentation uses `RigPool` + `SwarmBank` instead of owning a per-foe scene subtree. */
+  readonly pooled: boolean;
   private readonly unitSize: number;
   private readonly unitScale: number;
   private readonly unitLegLen: number;
   private fxFrozen = 0;
   private fxDissolve = 0;
   private fxChar = 0;
-  /** True when the Rust WASM SoA sidecar should steer this foe directly from the flow field this tick. */
+  /** True when Bulwark's Rust WASM SoA step should steer this foe directly from the flow field this tick. */
   wasmFlowSteer = false;
 
   get legLen(): number { return this.unitLegLen; }
   get hasRig(): boolean { return this.ownModel !== null || this.rig !== null; }
+  get worldY(): number { return this.inSwarm || !this.hasRig ? this.swarmY : this.obj.position.y; }
+  get crowdMember(): { readonly model: Model; readonly castsShadow: boolean } { return this.rig ? this.rig.crowdBody : this; }
   get model(): Model { return this.ownModel ?? this.rig?.model ?? this.tplModel!; }
   get obj(): Node {
     if (this.ownObj) return this.ownObj;
@@ -315,10 +317,10 @@ export class Enemy {
     return this.stubObj;
   }
 
-  /** Borrows a live pooled rig on demand (for featured close-up LegIK, Quarry Mark outline, ping, or toss). */
-  ensureRig(): boolean {
+  /** Borrows a live pooled rig on demand (for featured close-up LegIK, Quarry Mark outline, ping, toss, or ragdoll). */
+  ensureRig(mode: RigBorrowMode = 'paced'): boolean {
     if (this.ownModel || this.rig) return true;
-    const borrowed = borrowRig(this.type, this.def.model, this.unitSize, this.pos.x, this.swarmY, this.pos.z, this.facing);
+    const borrowed = borrowRig(this.type, this.def.model, this.unitSize, this.pos.x, this.swarmY, this.pos.z, this.facing, mode);
     if (!borrowed) return false;
     this.rig = borrowed;
     this.inSwarm = false;
@@ -421,12 +423,12 @@ export class Enemy {
     this.facing = this.targetFacing = facing ?? Math.atan2(-pos.x, -pos.z);
     this.unitSize = size;
 
-    // Pure data-only ECS mode for normal + elite non-boss swarm foes: ZERO buildModel(), ZERO scene nodes, ZERO materials!
-    const canEcs = SWARM_GPU.on > 0 && G.enemies.length >= SWARM_GPU.from
-      && !standIn && !this.boss && !this.guard && !def.dummy && !this.training;
-    const tpl = canEcs ? ensureKindTemplate(typeId, def.model) : null;
+    // Unified presentation for all normal + elite wave foes: simulation data only; live rigs come from RigPool,
+    // distant/crowd rendering comes from SwarmBank (headless server falls back cleanly when swarmReady is false).
+    const wantsPooled = !standIn && !this.boss && !this.guard && !def.dummy && !this.training;
+    const tpl = wantsPooled ? ensureKindTemplate(typeId, def.model) : null;
     if (tpl && tpl.swarmReady) {
-      this.ecsMode = true;
+      this.pooled = true;
       this.ownModel = null;
       this.ownObj = null;
       this.tplModel = tpl.model;
@@ -447,7 +449,7 @@ export class Enemy {
       return;
     }
 
-    this.ecsMode = false;
+    this.pooled = false;
     this.tplModel = null;
     const model = standIn?.model ?? buildModel(def.model);
     this.ownModel = model;
@@ -469,7 +471,6 @@ export class Enemy {
       readyHulls(model.root);
       applyShadowDetail(obj);
       joinCrowd(this);
-      if (SWARM_GPU.on > 0 && !this.boss && !def.dummy && !this.training) ensureSwarmKind(typeId, this);
     }
     if (hero || this.boss) {
       const c = this.boss ? def.accent ?? 0x9a40ff : pick(HERO.auraColors);
@@ -753,7 +754,52 @@ export class Enemy {
     resolveWorld(this.pos, this.radius);
   }
 
-  /** Phase 1 of the Rust WASM SoA tick: timers + AI decisions only (movement/collision/separation runs in WASM).
+  /** Shared status-timer and AI steering tick used by both Bulwark WASM and fallback JS integration. */
+  private tickTimers(dt: number): { frozen: boolean; dazed: boolean; rooted: boolean } {
+    this.hitT = Math.max(0, this.hitT - dt * 4);
+    this.chill = Math.max(0, this.chill - dt);
+    this.burning = Math.max(0, this.burning - dt);
+    const frozen = this.frozen > 0, dazed = this.dazed > 0, rooted = this.rooted > 0;
+    if (frozen) this.frozen = Math.max(0, this.frozen - dt);
+    if (dazed) this.dazed = Math.max(0, this.dazed - dt);
+    if (rooted) this.rooted = Math.max(0, this.rooted - dt);
+    this.ducked = Math.max(0, this.ducked - dt);
+    this.forming = Math.max(0, this.forming - dt);
+    this.weak = Math.max(0, this.weak - dt);
+    this.desired.set(0, 0, 0);
+    this.targetFacing = this.facing;
+    return { frozen, dazed, rooted };
+  }
+
+  private tickAi(dt: number, t: number, frozen: boolean, dazed: boolean, allowWasmFlow: boolean): void {
+    if (this.lure && (this.lure.until <= t || !lures.includes(this.lure))) this.lure = null;
+    if (frozen || dazed || this.ducked > 0 || !this.pickTarget()) return;
+    if (allowWasmFlow) {
+      const farDist2 = this.def.ai === 'melee' ? 144 : this.def.ai === 'slam' ? 256 : 0;
+      const farSwarmer = farDist2 > 0 && this.pooled && !this.action && !this.lure
+        && G.enemies.length >= 150 && this.target !== null
+        && (this.target.pos.x - this.pos.x) ** 2 + (this.target.pos.z - this.pos.z) ** 2 > farDist2;
+      if (farSwarmer && ((this.id + swarmFrameNum) & 1) === 1 && wasmFlowMatches(this)) {
+        // Let Bulwark WASM steer directly from the matching flow field in O(1); seed current velocity as fallback
+        // so an empty/rebuilding flow cell never brakes a moving foe toward zero.
+        this.wasmFlowSteer = true;
+        this.desired.copy(this.vel);
+        this.faceTo(this.target!.pos.x, this.target!.pos.z);
+        this.tickAction(dt);
+        this.cd -= dt;
+        return;
+      }
+    }
+    if (this.lure && !this.def.ignoresLures) {
+      lured(this, this.lure);
+    } else {
+      AI[this.def.ai](this, dt);
+    }
+    this.tickAction(dt);
+    this.cd -= dt;
+  }
+
+  /** Phase 1 of the Bulwark WASM SoA tick: timers + AI decisions only (movement/collision/separation runs in WASM).
    *  Returns `'wasm'` if this foe should be finished after `stepSwarmWasm`, `'done'` if already finished, or `'remove'` if dead. */
   updatePreWasm(dt: number): 'wasm' | 'done' | 'remove' {
     const t = G.time;
@@ -762,45 +808,12 @@ export class Enemy {
     if (this.standIn || this.boss || this.guard || this.spawning > 0 || this.net || this.carried || this.tossed) {
       return this.update(dt) ? 'done' : 'remove';
     }
-
-    this.hitT = Math.max(0, this.hitT - dt * 4);
-    this.chill = Math.max(0, this.chill - dt);
-    this.burning = Math.max(0, this.burning - dt);
-    const frozen = this.frozen > 0, dazed = this.dazed > 0;
-    if (frozen) this.frozen = Math.max(0, this.frozen - dt);
-    if (dazed) this.dazed = Math.max(0, this.dazed - dt);
-    const rooted = this.rooted > 0;
-    if (rooted) this.rooted = Math.max(0, this.rooted - dt);
-    this.ducked = Math.max(0, this.ducked - dt);
-    this.forming = Math.max(0, this.forming - dt);
-    this.weak = Math.max(0, this.weak - dt);
-
-    this.desired.set(0, 0, 0);
-    this.targetFacing = this.facing;
-    if (this.lure && (this.lure.until <= t || !lures.includes(this.lure))) this.lure = null;
-    if (!frozen && !dazed && this.ducked <= 0 && this.pickTarget()) {
-      const farDist2 = this.def.ai === 'melee' ? 144 : this.def.ai === 'slam' ? 256 : 0;
-      const farSwarmer = farDist2 > 0 && this.ecsMode && !this.action && !this.lure
-        && G.enemies.length >= 150 && this.target !== null
-        && (this.target.pos.x - this.pos.x) ** 2 + (this.target.pos.z - this.pos.z) ** 2 > farDist2;
-      if (farSwarmer && ((this.id + swarmFrameNum) & 1) === 1 && wasmFlowMatches(this)) {
-        // Let Rust WASM SoA steer directly from the matching flow field in O(1); seed current velocity as fallback
-        // so an empty/rebuilding flow cell never brakes a moving foe toward zero.
-        this.wasmFlowSteer = true;
-        this.desired.copy(this.vel);
-        this.faceTo(this.target!.pos.x, this.target!.pos.z);
-      } else if (this.lure && !this.def.ignoresLures) {
-        lured(this, this.lure);
-      } else {
-        AI[this.def.ai](this, dt);
-      }
-      this.tickAction(dt);
-      this.cd -= dt;
-    }
+    const { frozen, dazed } = this.tickTimers(dt);
+    this.tickAi(dt, t, frozen, dazed, true);
     return 'wasm';
   }
 
-  /** Phase 3 of the Rust WASM SoA tick: animate/pack GPU swarm instance + updateLooks after WASM moved & separated. */
+  /** Phase 3 of the Bulwark WASM SoA tick: animate/pack GPU swarm instance + updateLooks after WASM moved & separated. */
   updatePostWasm(dt: number): void {
     const t = G.time;
     const frozen = this.frozen > 0;
@@ -812,7 +825,7 @@ export class Enemy {
   }
 
   // --- update ------------------------------------------------------------------
-  /** Returns false when the enemy has finished dying and can be removed. */
+  /** Fallback JS simulation step (used for bespoke non-WASM states, co-op guests, training/rooms, and headless Node). */
   update(dt: number): boolean {
     const t = G.time;
     if (this.deadT >= 0) return this.updateDeath(dt);
@@ -821,7 +834,7 @@ export class Enemy {
       this.spawning = Math.max(0, this.spawning - dt);
       const k = 1 - this.spawning / RISE_TIME;
       const riseY = -this.height * (1 - k) ** 2;
-      if (this.ecsMode && !this.rig) {
+      if (this.pooled && !this.rig) {
         this.swarmY = riseY;
       } else {
         this.obj.position.y = riseY;
@@ -835,40 +848,10 @@ export class Enemy {
       return true;
     }
 
-    this.hitT = Math.max(0, this.hitT - dt * 4);
-    this.chill = Math.max(0, this.chill - dt);
-    this.burning = Math.max(0, this.burning - dt);
-    const frozen = this.frozen > 0, dazed = this.dazed > 0;
-    if (frozen) this.frozen = Math.max(0, this.frozen - dt);
-    if (dazed) this.dazed = Math.max(0, this.dazed - dt);
-    const rooted = this.rooted > 0;
-    if (rooted) this.rooted = Math.max(0, this.rooted - dt);
-    this.ducked = Math.max(0, this.ducked - dt);
-    this.forming = Math.max(0, this.forming - dt);
-    this.weak = Math.max(0, this.weak - dt);
-
-    this.desired.set(0, 0, 0);
-    this.targetFacing = this.facing;
+    const { frozen, dazed, rooted } = this.tickTimers(dt);
     if (this.net) return this.updateCopy(dt, t, frozen);
     if (this.carried || this.tossed) return this.updateCarried(dt, t, frozen);
-    if (this.lure && (this.lure.until <= t || !lures.includes(this.lure))) this.lure = null;
-    if (!frozen && !dazed && this.ducked <= 0 && this.pickTarget()) {
-      // Stagger AI steering every 2nd frame for far swarm foes (>14 m) when >=200 foes are alive;
-      // velocity integration & actions still run smoothly every frame.
-      const staggerAi = this.inSwarm && !this.action && G.enemies.length >= 200
-        && ((this.id + swarmFrameNum) & 1) === 1
-        && this.target !== null
-        && (this.target.pos.x - this.pos.x) ** 2 + (this.target.pos.z - this.pos.z) ** 2 > 196;
-      if (staggerAi) {
-        this.desired.copy(this.vel);
-      } else if (this.lure && !this.def.ignoresLures) {
-        lured(this, this.lure);
-      } else {
-        AI[this.def.ai](this, dt);
-      }
-      this.tickAction(dt);
-      this.cd -= dt;
-    }
+    this.tickAi(dt, t, frozen, dazed, false);
 
     const slow = this.chill > 0 ? 0.6 : 1;
     const accel = frozen ? 0 : 10;
@@ -929,7 +912,7 @@ export class Enemy {
   }
 
   private updateLooks(dt: number, t: number, frozen: boolean): boolean {
-    if (this.ecsMode && !this.rig) {
+    if (this.pooled && !this.rig) {
       // Pure data-only ECS swarm looks: zero kit.u uniform writes, lazy HP bar only when damaged inside 32-bar cap.
       if (this.def.evade) this.fxDissolve = this.goneTo ? 1 : this.forming / BLINK_FORM;
       this.fxFrozen = damp(this.fxFrozen, frozen ? 1 : this.chill > 0 ? 0.35 : 0, 10, dt);
@@ -989,9 +972,9 @@ export class Enemy {
     const curY = this.inSwarm || !this.hasRig ? this.swarmY : this.obj.position.y;
     const camDist = Math.hypot(cam.x - this.pos.x, cam.y - curY, cam.z - this.pos.z);
 
-    if (this.ecsMode) {
+    if (this.pooled) {
       const wantsLive = this.corpse !== null || (!this.spawning && this.alive && this.deadT < 0 && (
-        G.enemies.length < SWARM_GPU.from || isFeaturedLive(this.id) || !!this.tossed || !!this.goneTo || this.forming > 0 || this.ducked > 0
+        isFeaturedLive(this.id) || !!this.tossed || !!this.goneTo || this.forming > 0 || this.ducked > 0
       ));
       if (!wantsLive || !this.ensureRig()) {
         if (this.rig) {
@@ -1031,57 +1014,9 @@ export class Enemy {
         }
         return;
       }
-      // Borrowed live pooled rig: fall through to standard live LegIK + pose_crowd path!
+      // Borrowed live pooled rig: fall through to standard live LegIK + pose_crowd path.
     }
 
-    // Hard featured-live budget (`SWARM_GPU.maxLive` closest foes) for owned-model enemies when swarm is active.
-    const useSwarm = !this.ecsMode && SWARM_GPU.on > 0
-      && G.enemies.length >= SWARM_GPU.from
-      && this.alive && !this.boss && !this.tossed && !this.spawning
-      && this.deadT < 0 && !this.goneTo && this.forming <= 0 && !this.ducked && !this.def.dummy
-      && !this.training
-      && !isFeaturedLive(this.id)
-      && canSwarmKind(this.type);
-    if (useSwarm) {
-      if (!this.inSwarm) {
-        this.inSwarm = true;
-        this.swarmY = this.obj.position.y;
-        this.model.root.visible = false;
-        if (!this.aura) this.obj.visible = false;
-      }
-      this.swarmY = damp(this.swarmY, ground, 12, G.dt);
-      if (this.aura) {
-        this.obj.position.set(this.pos.x, this.swarmY, this.pos.z);
-      }
-      if (!inView(this.pos.x, this.swarmY + this.height * 0.5, this.pos.z, this.height)) return;
-      const attackT = this.action && this.action.name === 'attack'
-        ? Math.min(1, this.action.t / Math.max(0.01, this.action.dur))
-        : -1;
-      const u = this.model.kit.u;
-      pushSwarmFoe(
-        this.type,
-        this.pos.x,
-        this.swarmY,
-        this.pos.z,
-        this.facing,
-        this.unitScale,
-        this.phase,
-        move,
-        attackT,
-        t,
-        u.uDissolve.value,
-        u.uFrozen.value,
-        u.uChar.value,
-        this.hitT,
-      );
-      return;
-    }
-    if (this.inSwarm) {
-      this.inSwarm = false;
-      this.obj.position.y = this.swarmY;
-      this.model.root.visible = true;
-      this.obj.visible = true;
-    }
     this.obj.position.x = this.pos.x;
     this.obj.position.z = this.pos.z;
     if (this.tossed) this.obj.position.y = ground + this.tossed.y;
@@ -1093,7 +1028,7 @@ export class Enemy {
     }
     if (this.rig) {
       this.swarmY = this.rig.obj.position.y;
-      if (this.ecsMode && this.hero && this.auraColor !== null && this.alive
+      if (this.pooled && this.hero && this.auraColor !== null && this.alive
         && inView(this.pos.x, this.swarmY + 0.05, this.pos.z, this.radius * 1.7)) {
         pushSwarmAura(this.pos.x, this.swarmY, this.pos.z, this.radius, t + this.phase, this.auraColor, 0.5 + Math.sin(t * 4) * 0.2);
       }
@@ -1171,7 +1106,7 @@ export class Enemy {
       this.rig.posedBy = null;
       return;
     }
-    if (this.ecsMode) return;
+    if (this.pooled) return;
     this.posedBy?.drop();
     this.posedBy = null;
   }
@@ -1249,10 +1184,10 @@ export class Enemy {
     // Visible kills ALWAYS get a full 16-point Verlet Corpse ragdoll up to MAX_LIVE_CORPSES (bosses/guards always).
     // Only off-screen kills (where Verlet physics cannot be seen) or overflow past MAX_LIVE_CORPSES use the
     // 1-point ballistic corpse, which follows the same fling trajectory and lie/dissolve timing.
-    const wantsBallistic = !this.boss && !this.guard && canSwarmKind(this.type) && (!seen || liveCorpses >= MAX_LIVE_CORPSES);
+    const wantsBallistic = this.pooled && canSwarmKind(this.type) && (!seen || liveCorpses >= MAX_LIVE_CORPSES);
     const hadRig = this.rig !== null;
-    const useBallistic = wantsBallistic || (this.ecsMode && !this.ensureRig());
-    if (this.ecsMode) {
+    const useBallistic = wantsBallistic || (this.pooled && !this.ensureRig('urgent'));
+    if (this.pooled) {
       if (useBallistic) {
         if (this.rig) {
           this.swarmY = this.rig.obj.position.y;
@@ -1273,12 +1208,6 @@ export class Enemy {
           this.rig.obj.updateMatrixWorld(true);
         }
       }
-    } else if (this.inSwarm && !useBallistic) {
-      this.inSwarm = false;
-      this.obj.position.set(this.pos.x, this.swarmY, this.pos.z);
-      this.model.root.rotation.set(0, this.facing, 0, 'YXZ');
-      this.model.root.visible = true;
-      this.obj.visible = true;
     }
     this.carried = null;
     this.tossed = null;
@@ -1302,13 +1231,6 @@ export class Enemy {
     this.leavePoseCrowd();
     if (useBallistic) {
       // 1-point ballistic throw matching Ragdoll fling velocity, ground slide, lie duration, and dissolve timing.
-      if (!this.ecsMode) {
-        this.swarmY = this.inSwarm ? this.swarmY : this.obj.position.y;
-        this.inSwarm = true;
-        this.model.root.visible = false;
-        this.obj.visible = false;
-      }
-      if (this.aura) this.aura.visible = false;
       if (fling.style === 'frozen') this.fxFrozen = 1;
       const turn = Math.max(-7, Math.min(7, (fling.oz * fling.vx - fling.ox * fling.vz) * 0.6));
       this.swarmCorpse = {
@@ -1398,8 +1320,8 @@ export class Enemy {
       if (dissolve >= 1) return false;
 
       if (inView(this.pos.x, this.swarmY + this.height * 0.5, this.pos.z, Math.max(this.height, this.hero ? this.radius * 1.7 : 0))) {
-        const frozen = bc.style === 'frozen' ? 1 : (this.ecsMode ? this.fxFrozen : this.model.kit.u.uFrozen.value);
-        const char = this.ecsMode ? this.fxChar : this.model.kit.u.uChar.value;
+        const frozen = bc.style === 'frozen' ? 1 : this.fxFrozen;
+        const char = this.fxChar;
         // Play the model's real baked deathFall animation (`actionKind = 4`) as it lands and lies on the floor.
         const fallT = Math.min(1, this.deadT / 0.65);
         pushSwarmFoe(
@@ -1419,7 +1341,7 @@ export class Enemy {
           0,
           4,
         );
-        if (this.ecsMode && this.hero && this.auraColor !== null) {
+        if (this.hero && this.auraColor !== null) {
           const fade = Math.max(0, 0.6 - this.deadT);
           if (fade > 0.01) pushSwarmAura(this.pos.x, this.swarmY, this.pos.z, this.radius, G.time + this.phase, this.auraColor, fade);
         }
@@ -1428,7 +1350,7 @@ export class Enemy {
     }
     const keep = this.corpse!.update(dt);
     if (this.rig) this.rig.crowdBody.casts = !this.corpse!.fading;
-    if (keep && this.ecsMode && this.hero && this.auraColor !== null) {
+    if (keep && this.pooled && this.hero && this.auraColor !== null) {
       const op = Math.max(0, 0.6 - this.corpse!.t);
       if (op > 0.01) pushSwarmAura(this.pos.x, this.obj.position.y, this.pos.z, this.radius, G.time + this.phase, this.auraColor, op);
     }
@@ -1443,8 +1365,8 @@ export class Enemy {
     removeLabel(this.bar);
     this.bar = null;
     this.barComposed = null;
-    if (this.ecsMode) {
-      // Pure data-only ECS foe: detach any active Corpse ragdoll and return pooled rig in O(1).
+    if (this.pooled) {
+      // Pooled wave foe: detach any active Corpse ragdoll and return pooled rig in O(1).
       this.corpse?.dispose();
       this.dropRig();
       return;
@@ -1487,10 +1409,14 @@ export function updateEnemies(dt: number): void {
   deathBurstsThisFrame = 0;
   swarmFrameNum++;
   beginFoeGridBatch(list);
+  beginRigPoolFrame();
   beginSwarmFrame();
-  selectFeaturedLive(list);
+  selectFeaturedLive(list, (e) => {
+    const f = e as Enemy;
+    return f.pooled && inView(f.pos.x, f.worldY + f.height * 0.5, f.pos.z, f.height);
+  });
   try {
-    if (isSwarmWasmActive(list.length)) {
+    if (isSwarmWasmActive()) {
       wasmPostList.length = 0;
       wasmIntegrateSet.clear();
       for (let i = list.length - 1; i >= 0; i--) {
@@ -1498,7 +1424,7 @@ export function updateEnemies(dt: number): void {
         const ox = e.pos.x, oz = e.pos.z;
         const res = e.updatePreWasm(dt);
         if (res === 'remove') {
-          if (e.ecsMode) e.dispose();
+          if (e.pooled) e.dispose();
           else pendingDispose.push(e);
           list[i] = list[list.length - 1];
           list.pop();
@@ -1510,7 +1436,7 @@ export function updateEnemies(dt: number): void {
           trackFoeGridStep(ox, oz, e.pos.x, e.pos.z, list);
         }
       }
-      // Single Rust WASM SoA call: flow steering + velocity integration + obstacle/wall resolve + spatial-hash separation!
+      // Single Bulwark WASM SoA call: flow steering + velocity integration + obstacle/wall resolve + spatial-hash separation.
       stepSwarmWasm(list, wasmIntegrateSet, dt);
       for (let i = 0; i < wasmPostList.length; i++) {
         wasmPostList[i].updatePostWasm(dt);
@@ -1522,7 +1448,7 @@ export function updateEnemies(dt: number): void {
         const e = list[i];
         const ox = e.pos.x, oz = e.pos.z;
         if (!e.update(dt)) {
-          if (e.ecsMode) e.dispose();
+          if (e.pooled) e.dispose();
           else pendingDispose.push(e);
           list[i] = list[list.length - 1];
           list.pop();

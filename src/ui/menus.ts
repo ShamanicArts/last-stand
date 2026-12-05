@@ -35,7 +35,6 @@ import { netHudEnabled, setNetHud } from './netHud';
 import { battleLogEnabled, setBattleLog } from './battleLog';
 import { advancedSetting, qualitySetting, qualityLevel, resolutionSetting, setAdvanced, setQuality, setResolution } from '../core/quality';
 import { colourPickerHtml, bindColourPicker, refreshColourPickers } from './colourPicker';
-import { framesUncapped, setFramesUncapped } from '../core/frameLoop';
 import { readCookie, writeCookie } from '../core/cookies';
 import { gearGlow, setGearGlow } from '../core/materials';
 import { eyesPortal, setEyesPortal } from '../core/eyesEffects';
@@ -282,10 +281,6 @@ export function initMenus(h: MenuHooks): void {
     };
   });
   renderResolutionOptions();
-  document.querySelectorAll<HTMLElement>('#opt-vsync button').forEach((b) => {
-    b.onclick = () => { sfx.click(); setFramesUncapped(b.dataset.v === 'off'); renderVsyncOptions(); };
-  });
-  renderVsyncOptions();
   document.querySelectorAll<HTMLElement>('#opt-gear-glow button').forEach((b) => {
     b.onclick = () => { sfx.click(); setGearGlow(b.dataset.g === 'on'); renderGearGlowOptions(); };
   });
@@ -1262,11 +1257,11 @@ function changed(): void {
   renderMenu(false);
 }
 
-export function showSummary({ training, outcome, wave, score, kills, bag, toStash = [], floor = [], note, watch }: RunSummary): void {
+export function showSummary({ training, outcome, wave, score, kills, bag, toStash = [], over = 0, note, watch }: RunSummary): void {
   const box = $('#summary');
   const dead = outcome === 'dead';
   const s = (n: number): string => (n === 1 ? '' : 's');
-  const carried = bag.length - toStash.length - floor.length;
+  const carried = bag.length - toStash.length;
   const t = $('.sm-title', box);
   t.textContent = training ? 'Training Complete' : dead ? 'You Have Fallen' : 'Spoils Secured';
   t.classList.toggle('dead', dead);
@@ -1274,7 +1269,7 @@ export function showSummary({ training, outcome, wave, score, kills, bag, toStas
     ? (bag.length ? `The arena claims your <b class="red">${bag.length}</b> unbanked item${bag.length === 1 ? '' : 's'}, never seen.` : 'You carried nothing out — and lost nothing.')
     : `${carried} item${s(carried)} moved to your inventory.${
       toStash.length ? ` Inventory full: ${toStash.length} put in your stash.` : ''}${
-      floor.length ? ` <b class="red">Both full: ${floor.length} left on the lobby floor. Pick ${floor.length === 1 ? 'it' : 'them'} up before your next run.</b>` : ''}`;
+      over ? ` <b class="red">Both full: your stash holds ${over} over its ${RUN.stores.stash}. Make room before it takes more.</b>` : ''}`;
   $('.sm-stats', box).innerHTML = `<div><b>${wave}</b>Wave</div><div><b>${score.toLocaleString()}</b>Score</div><div><b>${kills}</b>Slain</div>`;
   const items = $('.sm-items', box);
   items.className = 'sm-items';
@@ -1345,14 +1340,6 @@ function renderTraceOptions(): void {
   document.querySelectorAll<HTMLElement>('#opt-traces button').forEach((b) => b.classList.toggle('active', b.dataset.t === t));
   $<HTMLInputElement>('#opt-stats').checked = playStats() === 'on';
 }
-/** The Vsync setting's buttons, the one in effect lit (`?vsync=` may have set it for this visit). */
-function renderVsyncOptions(): void {
-  const on = framesUncapped() ? 'off' : 'on';
-  document.querySelectorAll<HTMLElement>('#opt-vsync button').forEach((b) => {
-    b.classList.toggle('active', b.dataset.v === on);
-  });
-}
-
 /** The Spell circle setting's buttons, the one in effect lit. */
 function renderEyesPortalOptions(): void {
   const on = eyesPortal() ? 'on' : 'off';

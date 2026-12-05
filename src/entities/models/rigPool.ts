@@ -15,6 +15,16 @@ import type { EnemyId } from '../../data/enemies';
 import type { Model } from '../../types';
 
 const MAX_RIGS_PER_KIND = 48;
+/** Pace lazy `createRig()` allocations (1/frame for live promotion, 2/frame for urgent death borrows) so heavy
+ *  procedural models like Mossback never burst 20+ synchronous builds & GPU uploads onto a single frame. */
+const MAX_CREATES_PER_FRAME = 1;
+const MAX_URGENT_CREATES_PER_FRAME = 2;
+let createsThisFrame = 0;
+
+/** Resets the per-frame `createRig()` pacing budget at the start of each enemy update tick. */
+export function beginRigPoolFrame(): void {
+  createsThisFrame = 0;
+}
 
 interface RestTransform {
   readonly node: Node;
@@ -149,7 +159,9 @@ export function ensureKindTemplate(type: EnemyId, modelId: string): KindTemplate
   return tpl;
 }
 
-/** Borrows an idle live rig for `type` in O(1) (grows pool lazily up to `MAX_RIGS_PER_KIND`). */
+export type RigBorrowMode = 'paced' | 'urgent' | 'unbounded';
+
+/** Borrows an idle live rig for `type` in O(1); paces new `createRig()` allocations per frame to prevent frame stalls. */
 export function borrowRig(
   type: EnemyId,
   modelId: string,
@@ -158,6 +170,7 @@ export function borrowRig(
   y: number,
   z: number,
   facing: number,
+  mode: RigBorrowMode = 'paced',
 ): PooledRig | null {
   let list = pools.get(type);
   if (!list) {
@@ -173,6 +186,11 @@ export function borrowRig(
   }
   if (!rig) {
     if (list.length >= MAX_RIGS_PER_KIND) return null;
+    if (mode !== 'unbounded') {
+      const budget = mode === 'urgent' ? MAX_URGENT_CREATES_PER_FRAME : MAX_CREATES_PER_FRAME;
+      if (createsThisFrame >= budget) return null;
+      createsThisFrame++;
+    }
     rig = createRig(type, modelId);
     list.push(rig);
   }

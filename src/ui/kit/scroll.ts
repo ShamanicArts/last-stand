@@ -23,6 +23,12 @@ export function scrollTo(panel: Panel, to: number): void {
   uiScrollTo(panel.id, to * uiScales[panel.scaled], false);
 }
 
+/** `panel` scrolled on by `by` css px (a wheel's turn), held within what's inside it. */
+export function scrollBy(panel: Panel, by: number): void {
+  const now = uiScrolled(panel.id);
+  if (now) uiScrollTo(panel.id, now.at + by, false);
+}
+
 /** How far `panel` can be scrolled (px of the reference layout), as last laid out. */
 export function scrollRoom(panel: Panel): number {
   if (!isLayoutHeld()) uiLayout();

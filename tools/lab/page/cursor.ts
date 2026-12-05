@@ -23,7 +23,8 @@ export interface CursorOptions {
   /** the close views measured: over the shoulder, through the eyes */
   views: ViewMode[];
   /** the parts run: the cursor over mouse look (`alt`), Esc and the pause menu (`esc`, `page/pauseEsc.ts`), the cursor
-   *  on the village's objects (`world`, `page/cursorWorld.ts`) */
+   *  on the village's objects (`world`, `page/cursorWorld.ts`), on a screen the kit draws as a sheet (`prompt`,
+   *  `page/cursorPrompt.ts`) */
   parts: CursorPart[];
   /** hold Ctrl instead of Alt, a key that frees nothing, and read Esc as before #554: the checks must catch what that
    *  leaves */
@@ -31,8 +32,9 @@ export interface CursorOptions {
 }
 
 /** A part of `lab cursor`: the cursor over the page (`alt`), Esc and the pause menu (`esc`), the cursor on the
- *  village's objects in Odo's shop (`world`, `page/cursorWorld.ts`). */
-export type CursorPart = 'alt' | 'esc' | 'world';
+ *  village's objects in Odo's shop (`world`, `page/cursorWorld.ts`), the performance report's prompt the kit draws
+ *  (`prompt`, `page/cursorPrompt.ts`). */
+export type CursorPart = 'alt' | 'esc' | 'world' | 'prompt';
 
 type BattleLog = NonNullable<Awaited<ReturnType<typeof battleLog>>>;
 
@@ -219,6 +221,9 @@ async function round(lab: Lab, log: BattleLog, view: ViewMode, held: Held): Prom
   // (held: onto Pause, clicked)
   await lab.keyDown(held.code);
   holding = true;
+  // (held through the pictures' frames too, which hold no keys: the game read it let go, and held again the cursor
+  // came back at the crosshair, so the click on Pause, the tooltip and the wheel went to the window's middle)
+  lab.keysHeld.add(held.name);
   await step();
   const pause = middleOf(shown('#blog [data-bl="pause"]'));
   yaw = cameraYaw();
@@ -229,7 +234,6 @@ async function round(lab: Lab, log: BattleLog, view: ViewMode, held: Held): Prom
   const heldTurn = turnFrom(yaw);
   const overPause = drawnCursor();
   const moments = [await lab.screen(`${view}: ${held.label} held over the log's Pause`, [], clipAround(pause))];
-  // (a picture's frames hold no keys: the game read the key let go, and the click on Pause went to the world)
   await step();
   await lab.click(pause);
   const pauseAttacked = attacked();
@@ -260,6 +264,7 @@ async function round(lab: Lab, log: BattleLog, view: ViewMode, held: Held): Prom
   const worldAttacked = attacked();
   await step();
   // (let go: mouse look again, and a click on the world attacks)
+  lab.keysHeld.delete(held.name);
   await lab.keyUp(held.code);
   holding = false;
   await step();
@@ -434,6 +439,17 @@ export async function cursor(lab: Lab, options: CursorOptions): Promise<Report> 
     }
     if (options.canary && !world.problems.some((problem) => problem.includes('counter attacked'))) {
       missed.push("the canary's click on the counter attacking went unseen");
+    }
+  }
+  if (options.parts.includes('prompt')) {
+    // (loaded as it runs, as the world's part)
+    const { promptPart, PROMPT_CANARY } = await import('./cursorPrompt');
+    const prompt = await promptPart(lab, options.views, options.canary ? CTRL : ALT);
+    lines.push(prompt.text);
+    problems.push(...prompt.problems);
+    moments.push(...(prompt.moments ?? []));
+    if (options.canary && !prompt.problems.some((problem) => problem.includes(PROMPT_CANARY))) {
+      missed.push("the canary's click on the prompt's Not now landing went unseen");
     }
   }
   lines.push(...problems.map((problem) => `! ${problem}`));

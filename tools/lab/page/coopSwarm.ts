@@ -8,20 +8,12 @@ import { spawnEnemy } from '../../../src/entities/spawner';
 import { fightRole } from '../../../src/net/role';
 import { inObstacle } from '../../../src/world/collision';
 import { InstancedGeometry, InstancedMesh, Mesh, Vec3 } from './sceneApi';
-import { setTunes, type Lab } from './lab';
+import type { Lab } from './lab';
 
-const SWARM_TUNES = {
-  'flowFast.on': [1],
-  'swarmAi.on': [1],
-  'swarmGpu.on': [1],
-  'swarmGpu.near': [0],
-  'swarmWasm.on': [1],
-};
 const [loadSimulation] = Object.values(import.meta.glob<typeof import('../../../src/entities/swarmWasm')>(
   '/src/entities/swarmWasm.ts',
 ));
 let usedBulwark = (): boolean => false;
-let savedTunes: Record<string, number[]> | undefined;
 let savedDropChances: { elite: number; normal: number } | undefined;
 
 const SIZE = 72;
@@ -34,8 +26,6 @@ export async function coopSwarmSetUp(_lab: Lab, { experimental }: { experimental
     const simulation = await loadSimulation?.();
     if (!simulation) throw new Error('swarm: the worktree has no Bulwark simulation');
     usedBulwark = simulation.wasmSeparatedThisTick;
-    savedTunes = Object.fromEntries(Object.keys(SWARM_TUNES).map((key) => [key, window.__tuned!(key)]));
-    setTunes(SWARM_TUNES);
   }
 
   const isAuthority = fightRole() === 'host';
@@ -78,8 +68,6 @@ export function coopSwarmRestore(): void {
     LOOT.killDropChance = savedDropChances.normal;
     savedDropChances = undefined;
   }
-  if (savedTunes) setTunes(savedTunes);
-  savedTunes = undefined;
   usedBulwark = () => false;
 }
 

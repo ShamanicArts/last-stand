@@ -1,6 +1,5 @@
 // Bulwark swarm simulation backed by typed views into the engine WASM memory.
 import { G } from '../state';
-import { tunable } from '../core/tuning';
 import { rustCalls, rustMemory } from '../engine/rustCalls';
 import type { SwarmSimulation } from '../engine/pkg/bulwark';
 import { simulates } from '../net/role';
@@ -10,9 +9,6 @@ import { flowFieldForWasm } from '../world/navigation';
 import { trackFoeGridStep } from '../world/foeGrid';
 import { gaitRate } from './models/ik';
 import type { Enemy } from './enemy';
-
-/** Rust WASM SoA Swarm ECS toggle (`--tune swarmWasm.on=0` disables for apples-to-apples A/B). */
-export const SWARM_WASM = tunable('swarmWasm', { on: 0, from: 60 });
 
 const FLAG_ALIVE = 1 << 0;
 const FLAG_MOVES = 1 << 1;
@@ -73,8 +69,8 @@ export function wasmSeparatedThisTick(): boolean {
   return wasmSeparatedAt === G.time;
 }
 
-export function isSwarmWasmActive(enemyCount: number): boolean {
-  if (SWARM_WASM.on <= 0 || enemyCount < SWARM_WASM.from || !G.run || G.run.training || G.arena?.room || !simulates()) {
+export function isSwarmWasmActive(): boolean {
+  if (!G.run || G.run.training || G.arena?.room || !simulates()) {
     return false;
   }
   const calls = rustCalls();
@@ -170,9 +166,7 @@ export function stepSwarmWasm(
   integrateSet: ReadonlySet<Enemy>,
   dt: number,
 ): boolean {
-  // Caller (`updateEnemies`) already committed to the WASM path for this tick — do not re-check `list.length >= from`
-  // here, or a corpse expiring during pre-pass (60 -> 59) would skip movement for the entire frame.
-  if (!wasm || SWARM_WASM.on <= 0 || G.arena?.room) return false;
+  if (!wasm || G.arena?.room) return false;
   syncArenaToWasm();
 
   const n = list.length;

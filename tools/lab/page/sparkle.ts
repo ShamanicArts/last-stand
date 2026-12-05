@@ -63,7 +63,7 @@ const SPECK_AHEAD = 1.5;
 const SPECK_GLOW = 40;
 
 /** What a walk read: each thing's series, and the frames as drawn with each thing's box in them. */
-interface WalkRead {
+export interface WalkRead {
   series: Series[];
   frames: Canvas[];
   boxes: (PixelBox | null)[][];
@@ -96,7 +96,7 @@ function plantSpeck(group: Node, walk: Walk): { speck: Mesh; on: Thing } {
 }
 
 /** A crop of `canvas` (from its bottom left) as a picture's tile, `zoom` times its size, rows from the top. */
-function tileOf(canvas: Canvas, box: PixelBox, view: string, zoom: number): Tile {
+export function tileOf(canvas: Canvas, box: PixelBox, view: string, zoom: number): Tile {
   const width = box.right - box.left;
   const height = box.top - box.bottom;
   const image = new ImageData(width * zoom, height * zoom);
@@ -127,7 +127,7 @@ function grown(box: PixelBox, margin: number, width: number, height: number): Pi
 }
 
 /** The camera moved by `step` along `way` (its own frame), its matrices made again. */
-function moveCamera(way: readonly [number, number, number], step: number): void {
+export function moveCamera(way: readonly [number, number, number], step: number): void {
   const along = new Vec3(...way).applyQuaternion(G.camera.quaternion).multiplyScalar(step);
   G.camera.position.add(along);
   G.camera.updateMatrixWorld(true);
@@ -169,7 +169,7 @@ function walkFrames(lab: Lab, walk: Walk, things: Thing[], materials: LitMateria
 
 /** A walk's strip: the frames round its worst thing's largest change, its box grown, side by side, and the middle
  *  frame whole. */
-function stripOf(walk: Walk, read: WalkRead, worst: Judged | undefined, label: string): Pictured {
+export function stripOf(walk: Walk, read: WalkRead, worst: Judged | undefined, label: string): Pictured {
   const at = worst ? read.series.findIndex((series) => series.thing === worst.thing) : -1;
   const first = worst ? Math.max(0, Math.min(WALK_FRAMES - STRIP_FRAMES, worst.worstFrame - 2)) : 0;
   const tiles: Tile[] = [];
@@ -187,7 +187,7 @@ function stripOf(walk: Walk, read: WalkRead, worst: Judged | undefined, label: s
 
 /** A walk's strip held to the other side's: the same box round the screen's middle in the same frames, whatever
  *  either side read. */
-function heldStripOf(walk: Walk, read: WalkRead, label: string): Pictured {
+export function heldStripOf(walk: Walk, read: WalkRead, label: string): Pictured {
   const tiles: Tile[] = [];
   for (let frame = HELD_FROM; frame < HELD_FROM + STRIP_FRAMES; frame++) {
     const canvas = read.frames[frame];
@@ -200,14 +200,14 @@ function heldStripOf(walk: Walk, read: WalkRead, label: string): Pictured {
 }
 
 /** A quality level put to use as the pause menu does, drawn by its own making before anything's read. */
-async function atLevel(lab: Lab, level: QualityLevel): Promise<void> {
+export async function atLevel(lab: Lab, level: QualityLevel): Promise<void> {
   useQuality(level);
   await levelDrawn(lab);
   await lab.step(SETTLE_FRAMES);
 }
 
 /** What moves on its own in `group` (Odo, the village's folk): its skinned meshes, hidden for the walks. */
-function folkIn(group: Node): Node[] {
+export function folkIn(group: Node): Node[] {
   const folk: Node[] = [];
   group.traverse((object) => {
     if ((object as Mesh & { isSkinnedMesh?: boolean }).isSkinnedMesh === true) folk.push(object);
@@ -235,7 +235,7 @@ interface WalkResult {
 
 /** The hero stood for `walk` in `group`'s place, facing its way, the camera turned with him and moved back to where
  *  the walk starts. */
-async function standFor(lab: Lab, walk: Walk, group: Node, setUpAt: Vec3): Promise<void> {
+export async function standFor(lab: Lab, walk: Walk, group: Node, setUpAt: Vec3): Promise<void> {
   await viewAs(lab, walk.view);
   const origin = walk.at ? group.localToWorld(new Vec3(walk.at[0], 0, walk.at[1])) : setUpAt;
   await stand(lab, [origin.x, origin.z], walk.facing);
@@ -319,7 +319,7 @@ function rankedLines(heading: string, offenders: Offender[], most: number): stri
 }
 
 /** The places `options` names, all where it names none. */
-function placesOf(options: SparkleOptions): readonly Place[] {
+export function placesOf(options: { places?: string[] }): readonly Place[] {
   const named = options.places;
   if (!named?.length) return PLACES;
   const unknown = named.filter((label) => !PLACES.some((place) => place.label === label));

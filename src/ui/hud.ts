@@ -59,6 +59,7 @@ import { drawVillageMap } from './villageMapSheet';
 import { drawGuide } from './guide/guideSheet';
 import { drawDecision } from './decisionPanel';
 import { drawBottomBar } from './bottomBar';
+import { barReading } from './barReading';
 export { MINIMAP_METRES } from './minimapHooks';
 
 /** querySelector that asserts the element exists (HUD markup is static). */
@@ -518,9 +519,9 @@ export function updateHud(): void {
   setStyle(h('.bar.life .fill'), 'width', pct(lifeK));
   setStyle(h('.bar.life .lag'), 'width', pct(lifeK));
   h('.bar.life').classList.toggle('low', lifeK < 0.3);
-  setText(h('.bar.life .txt'), `${Math.ceil(p.life)} / ${Math.round(s.maxLife)}`);
+  setText(h('.bar.life .txt'), barReading(p.life, s.maxLife, 'up'));
   setStyle(h('.bar.energy .fill'), 'width', pct(p.energy / s.maxEnergy));
-  setText(h('.bar.energy .txt'), `${Math.floor(p.energy)} / ${Math.round(s.maxEnergy)}`);
+  setText(h('.bar.energy .txt'), barReading(p.energy, s.maxEnergy, 'down'));
   updateFrenzy(p);
   // (against what it shows, not what it last wrote: a duel writes its rounds there (ui/duelHud.ts), and a run after
   // one at the wave last written here kept the duel's last round, from play: "players sometimes see the wrong wave

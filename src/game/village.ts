@@ -38,6 +38,7 @@ import { aimScore, type Upright } from './useAim';
 import type { Seat } from '../world/seats';
 import { isWarm } from './warm';
 import { flash, release, type LightSlot } from '../fx/lights';
+import { glowDoors } from './doorGlow';
 import { lampReachBy, lampsOut, lightLamp, placeLamps, type LampPlace } from '../core/lamps';
 import { bakeLampShadows } from '../world/lampAtlas';
 
@@ -85,6 +86,8 @@ let hooks: VillageHooks;
 /** every object to use: the village's, its houses' doors and what stands in their rooms (each used only where it
  *  stands: `here`) */
 const OBJECTS: readonly VillageObject[] = [...VILLAGE_OBJECTS, ...HOUSE_OBJECTS, ...parchmentObjects()];
+/** the houses' doors, outside and in (lit and glowing as he comes near: game/doorGlow.ts) */
+const DOORS = HOUSE_OBJECTS.filter((o) => o.use === 'enter' || o.use === 'leave');
 /** Whether `o` stands where the hero is: in the room he's in, or in the village with him. */
 const here = (o: VillageObject): boolean => (o.room ?? null) === (G.arena?.room ?? null);
 /** the object the hero is near (the one E uses), the pointer's (top view), the one he's walking to use, and the one
@@ -488,6 +491,7 @@ export function updateVillage(dt = 0): void {
   const p = G.player;
   for (const hero of G.players) hero.shine = on ? VILLAGE_SHINE : 0;
   wakeByHero(on && !G.arena.room);
+  glowDoors(DOORS.filter(here), on, dt);
   p.armed = !on || armedAnywhere || inYard(p.pos.x, p.pos.z);
   // (outside the yard the right mouse button casts nothing: held, it zooms the close views' lens, #811)
   setLens(on && !p.armed && !G.menuOpen, input.mouse.right && !input.touchMode);

@@ -194,6 +194,8 @@ export function drawRustOver(): void {
 export function fitRustTargets(width: number, height: number): void {
   if (!canvas) return;
   const screen = TUNE.screenCanvas ? screenPixels() : { width, height };
+  // (a size that would end drawing straight onto the screen held till the frame of light's making is made aside)
+  ({ width, height } = RUST.bridge?.levels.sceneSize({ width, height }, screen, sceneAt) ?? { width, height });
   const canvasFits = canvas.width === screen.width && canvas.height === screen.height;
   if (canvasFits && sceneAt.width === width && sceneAt.height === height) return;
   if (!canvasFits) {
