@@ -316,6 +316,8 @@ export class Enemy {
   swarmFastPath = false;
   /** Per-frame visibility/featured/packed output bitmask written by `SwarmCore`. */
   swarmOutFlags = 0;
+  /** True once `dispose()` has removed this enemy from the arena (O(1) check for burns/effects). */
+  disposed = false;
 
   get swarmScale(): number { return this.unitScale; }
   syncSwarmYFromWasm(y: number): void { this.swarmY = y; }
@@ -1459,6 +1461,7 @@ export class Enemy {
   get castsShadow(): boolean { return !this.training && !this.corpse?.fading && !this.goneTo; }
 
   dispose(): void {
+    this.disposed = true;
     releaseSwarmCoreSlot(this);
     if (this.corpse) liveCorpses = Math.max(0, liveCorpses - 1);
     removeLabel(this.bar);

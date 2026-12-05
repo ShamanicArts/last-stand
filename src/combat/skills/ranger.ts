@@ -8,7 +8,7 @@ import {
   AdditiveBlending, Color, DoubleSide, floats, Geometry, Mesh, Node, UnlitMaterial, Vec3,
 } from '../../engine/api/index.ts';
 import { G } from '../../state';
-import { spawnProjectile, type Projectile, type TrailOpts } from '../projectiles';
+import { borrowProjectileMesh, spawnProjectile, type Projectile, type TrailOpts } from '../projectiles';
 import { hitEnemy } from '../damage';
 import type { Blow } from '../fling';
 import { addEffect } from '../../fx/effects';
@@ -32,6 +32,9 @@ import type { Obstacle } from '../../types';
 import type { Enemy } from '../../entities/enemy';
 import type { Player } from '../../entities/player';
 import type { InstantSkill, Needs } from './types';
+import { queryFoeBox } from '../../world/foeGrid';
+
+const _loosedFoes: Enemy[] = [];
 
 export const GRAVITY = 9.81;
 /** a shot goes through the point aimed at, as though it were no nearer than NEAR (m), no steeper than MAX_PITCH (rad: out
@@ -122,10 +125,18 @@ export function loosedFrom(player: Player): Vec3 {
   // (from his back, not his middle: a foe's arms reach past its circle into his middle, which the shot then met from
   // inside and passed: `lab shots --close`)
   const way = Math.hypot(dx, dz) || 1, back = player.radius / way;
-  for (const e of G.enemies) {
+  const minX = Math.min(bx, arrow.x), maxX = Math.max(bx, arrow.x);
+  const minZ = Math.min(bz, arrow.z), maxZ = Math.max(bz, arrow.z);
+  queryFoeBox(minX, minZ, maxX, maxZ, _loosedFoes);
+  for (let i = 0; i < _loosedFoes.length; i++) {
+    const e = _loosedFoes[i];
     if (!e.alive || !e.struckBy(player)) continue;
-    if (entry(bx, bz, dx, dz, e.pos.x, e.pos.z, e.radius) >= 0) return _loosed.set(bx - dx * back, arrow.y, bz - dz * back);
+    if (entry(bx, bz, dx, dz, e.pos.x, e.pos.z, e.radius) >= 0) {
+      _loosedFoes.length = 0;
+      return _loosed.set(bx - dx * back, arrow.y, bz - dz * back);
+    }
   }
+  _loosedFoes.length = 0;
   return arrow;
 }
 const _loosed = new Vec3();
@@ -409,9 +420,11 @@ export function looseArrow(
   damage: number, knock: number, pull: number, judged: Set<Enemy>, hooks: ArrowHooks = {},
 ): Projectile {
   const dir = shotDir(from.yaw, from.pitch);
-  const mesh = arrowMesh(); mesh.quaternion.setFromUnitVectors(FWD, dir);
+  const mesh = borrowProjectileMesh(arrowGeometry(), arrowMat, 'projectile');
+  mesh.scale.setScalar(1);
+  mesh.quaternion.setFromUnitVectors(FWD, dir);
   return spawnProjectile({
-    pos: from.origin, dir, speed: from.v, radius: 0.22, life: 4, mesh, color: 0xd3bf8d, swept: true, level: true, point: ARROW / 2, tip: ARROW / 2, tick: fly, edge: ARROW_EDGE, onProp: arrowProp, by: player, judged,
+    pos: from.origin, dir, speed: from.v, radius: 0.22, life: 4, mesh, pooledMesh: true, color: 0xd3bf8d, swept: true, level: true, point: ARROW / 2, tip: ARROW / 2, tick: fly, edge: ARROW_EDGE, onProp: arrowProp, by: player, judged,
     trail: hooks.trail,
     onHit(enemy, proj) {
       intoFoe(enemy as Enemy, proj.pos, proj.vel);
@@ -478,11 +491,13 @@ export const piercingShot: InstantSkill = {
     const damage = def.damage * pull * pull * (full ? 1 + (def.fullBonus ?? 0) : 1), knock = (def.knock ?? 0) * pull;
     const { yaw, pitch } = releaseAngles(player, origin, target, v);
     const dir = shotDir(yaw, pitch);
-    const mesh = arrowMesh(); mesh.quaternion.setFromUnitVectors(FWD, dir);
+    const mesh = borrowProjectileMesh(arrowGeometry(), arrowMat, 'projectile');
+    mesh.scale.setScalar(1);
+    mesh.quaternion.setFromUnitVectors(FWD, dir);
     let through = 0;
     const pr = spawnProjectile({
       // (through everything on its line, short foes too: it flies near level, and over the nearest heads a line shot missed them)
-      pos: origin, dir, speed: v, radius: 0.24, life: 3, mesh, color: 0xd3bf8d, swept: true, pierce: true, tip: ARROW / 2, tick: fly, edge: ARROW_EDGE, onProp: arrowProp, by: player,
+      pos: origin, dir, speed: v, radius: 0.24, life: 3, mesh, pooledMesh: true, color: 0xd3bf8d, swept: true, pierce: true, tip: ARROW / 2, tick: fly, edge: ARROW_EDGE, onProp: arrowProp, by: player,
       trail: { color: GLINT, colorEnd: 0x5a4020, intensity: full ? 1.3 : 0.55, size: full ? 0.13 : 0.08, rate: full ? 90 : 40, life: 0.28 },
       onHit(enemy, proj) {
         const share = def.falloff[Math.min(through++, def.falloff.length - 1)];

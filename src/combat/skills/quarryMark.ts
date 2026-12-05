@@ -18,6 +18,9 @@ import { Readiness } from './readiness';
 import type { Enemy } from '../../entities/enemy';
 import type { Player } from '../../entities/player';
 import type { InstantSkill, Needs } from './types';
+import { queryFoeRadius } from '../../world/foeGrid';
+
+const _quarryFoes: Enemy[] = [];
 
 type Def = Needs<'amp' | 'duration' | 'range'>;
 
@@ -63,11 +66,14 @@ function offBody(e: Enemy, target: Vec3): number {
  */
 function quarry(player: Player, target: Vec3, range: number): Enemy | null {
   let best: Enemy | null = null, bd = Infinity;
-  for (const e of G.enemies) {
+  queryFoeRadius(player.pos.x, player.pos.z, range, _quarryFoes);
+  for (let i = 0; i < _quarryFoes.length; i++) {
+    const e = _quarryFoes[i];
     if (!markable(player, e, range)) continue;
     const d = offBody(e, target);
     if (d < bd) { bd = d; best = e; }
   }
+  _quarryFoes.length = 0;
   return best;
 }
 

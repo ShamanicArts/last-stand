@@ -19,6 +19,9 @@ import { carrySpeed } from './pounce';
 import { POUNCE } from '../../data/balance';
 import type { InstantSkill, Needs } from './types';
 import type { Enemy } from '../../entities/enemy';
+import { queryFoeRadius } from '../../world/foeGrid';
+
+const _bloodFoes: Enemy[] = [];
 
 type Def = Needs<'damage' | 'range' | 'speed'>;
 
@@ -167,7 +170,9 @@ const skill: InstantSkill = {
         });
       }
       hurtPropsIn(player, p.x, p.z, REACH, PROP_DAMAGE.trample, struck);
-      for (const e of G.enemies) {
+      queryFoeRadius(p.x, p.z, REACH, _bloodFoes);
+      for (let i = 0; i < _bloodFoes.length; i++) {
+        const e = _bloodFoes[i];
         if (!e.alive || hit.has(e) || Math.hypot(e.pos.x - p.x, e.pos.z - p.z) > REACH + e.radius) continue;
         hit.add(e);
         if (evades(e, player, { kind: 'rush', x: p.x, z: p.z, way: dir, half: REACH })) continue;
@@ -179,6 +184,7 @@ const skill: InstantSkill = {
         sfx.bullHit();
         if (player.local) addShake(player.eyes ? 0.22 : 0.12);
       }
+      _bloodFoes.length = 0;
     } });
   },
 };

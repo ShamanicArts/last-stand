@@ -18,6 +18,9 @@ import { fistMark, punchSharp } from './savageFists';
 import type { InstantSkill, Needs } from './types';
 import type { Enemy } from '../../entities/enemy';
 import type { Player } from '../../entities/player';
+import { queryFoeRadius } from '../../world/foeGrid';
+
+const _pounceFoes: Enemy[] = [];
 
 type Def = Needs<'damage' | 'range'>;
 /** his fists reach a foe this far from him past its size as he lands (m): one that slipped further off is missed */
@@ -109,11 +112,14 @@ function quarry(player: Player, def: Def, target: Vec3): Enemy | null {
   const on = player.local ? player.aimFoe : null;
   if (on && within(on)) return on;
   let best: Enemy | null = null, bd = NEAR_AIM;
-  for (const e of G.enemies) {
+  queryFoeRadius(target.x, target.z, NEAR_AIM, _pounceFoes);
+  for (let i = 0; i < _pounceFoes.length; i++) {
+    const e = _pounceFoes[i];
     if (!within(e)) continue;
     const d = Math.hypot(e.pos.x - target.x, e.pos.z - target.z) - e.radius;
     if (d < bd) { bd = d; best = e; }
   }
+  _pounceFoes.length = 0;
   return best;
 }
 

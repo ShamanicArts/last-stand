@@ -28,6 +28,7 @@ import { bowShot, chargingShot, looseArrow, loosing, reloadSound, SHORT_DRAW, ty
 import type { Enemy } from '../../entities/enemy';
 import type { Player } from '../../entities/player';
 import type { InstantSkill, Needs } from './types';
+import { queryFoeRadius } from '../../world/foeGrid';
 import type { SkillDef } from '../../types';
 
 type Def = BowDef & Needs<'radius' | 'snare'>;
@@ -123,7 +124,10 @@ export function bloom(player: Player, def: Def, x: number, z: number, power: num
   smokePuff(at, { count: 5, color: 0x2a2418, size: 0.6, sizeEnd: 1.8, speed: 1, life: 0.7 });
   flash({ color: SAP, ...FLASH, pos: { x, y: y + 1.2, z } });
   snarebloomSounds.bloom();
-  for (const foe of G.enemies) {
+  const foes: Enemy[] = [];
+  queryFoeRadius(x, z, def.radius, foes);
+  for (let i = 0; i < foes.length; i++) {
+    const foe = foes[i];
     if (!foe.alive || foe.spawning > 0 || foe.buried) continue;
     if (Math.hypot(foe.pos.x - x, foe.pos.z - z) > def.radius + foe.radius) continue;
     // (a partner's stand-in: his own game roots him, told by the archer's alone)

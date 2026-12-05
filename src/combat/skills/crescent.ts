@@ -17,6 +17,9 @@ import { hurtPropsIn, PROP_DAMAGE, type Prop } from '../../world/destructible';
 import type { InstantSkill, Needs } from './types';
 import type { Enemy } from '../../entities/enemy';
 import { blastCorpses } from '../../entities/corpse';
+import { queryFoeRadius } from '../../world/foeGrid';
+
+const _crescentFoes: Enemy[] = [];
 
 type Def = Needs<'damage' | 'speed' | 'range' | 'width' | 'color'>;
 const ARC = 1.9;
@@ -105,7 +108,9 @@ const skill: InstantSkill = {
         hurtPropsIn(player, fx, fz, R * 0.85, PROP_DAMAGE.swing, struck);
         // (the bodies in its way swept on ahead of it, each once)
         blastCorpses({ x: fx, z: fz }, R * 0.85, 4.5, { dir, lift: 0.35, once: swept });
-        for (const e of G.enemies) {
+        queryFoeRadius(fx, fz, R * 0.85, _crescentFoes);
+        for (let i = 0; i < _crescentFoes.length; i++) {
+          const e = _crescentFoes[i];
           if (!e.alive || hit.has(e)) continue;
           if (Math.hypot(e.pos.x - fx, e.pos.z - fz) > R * 0.85 + e.radius) continue;
           hit.add(e);
@@ -120,6 +125,7 @@ const skill: InstantSkill = {
           burst(at, { count: 12, color: 0xcfe4ff, speed: 5, life: 0.35, size: 0.2 });
           sfx.crescentArc();
         }
+        _crescentFoes.length = 0;
         return t < life && Math.hypot(fx, fz) < G.arena.radius + 0.5;
       },
       dispose() { G.scene.remove(group); for (const l of layers) l.dispose(); release(light); },

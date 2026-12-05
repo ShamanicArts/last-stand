@@ -556,12 +556,21 @@ export function queryFoeBox(
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let i = cellHead[hashCell(cx, cz)]; i !== -1; i = cellNext[i]) {
         if (cellX[i] !== cx || cellZ[i] !== cz) continue;
-        found = insertSorted(scratchIndices, found, i);
+        scratchIndices[found++] = i;
       }
     }
   }
+  if (found > 1) scratchIndices.subarray(0, found).sort();
   for (let k = 0; k < found; k++) out.push(gridFoe[scratchIndices[k]]!);
   return found;
+}
+
+/**
+ * Append every indexed alive foe whose XZ center could lie within `radius + foe.radius` of `(x, z)`
+ * into `out` in deterministic `G.enemies` order (caller still applies exact circle/arc tests).
+ */
+export function queryFoeRadius(x: number, z: number, radius: number, out: Enemy[]): number {
+  return queryFoeBox(x - radius, z - radius, x + radius, z + radius, out);
 }
 
 /**

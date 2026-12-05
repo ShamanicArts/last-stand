@@ -22,6 +22,8 @@ import { rand } from '../../util';
 import { Readiness } from './readiness';
 import type { InstantSkill, Needs } from './types';
 import type { Player } from '../../entities/player';
+import type { Enemy } from '../../entities/enemy';
+import { queryFoeRadius } from '../../world/foeGrid';
 
 type Def = Needs<'range' | 'radius' | 'duration'>;
 
@@ -212,7 +214,10 @@ const skill: InstantSkill = {
     // (untouchable from coming apart until he starts to form again)
     player.guardUntil = Math.max(player.guardUntil, G.time + dur);
     comeApart(from, player.obj.position.y);
-    for (const e of G.enemies) {
+    const foes: Enemy[] = [];
+    queryFoeRadius(from.x, from.z, def.radius, foes);
+    for (let i = 0; i < foes.length; i++) {
+      const e = foes[i];
       if (Math.hypot(e.pos.x - from.x, e.pos.z - from.z) < def.radius + e.radius) dazeEnemy(e, def.duration, player);
     }
     flash({ color: GREEN, intensity: 9, distance: 6, life: 0.25, pos: { x: from.x, y: player.obj.position.y + 1.1, z: from.z } });

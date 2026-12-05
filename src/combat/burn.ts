@@ -2,7 +2,6 @@
 // it meanwhile. Judged as hits are: the game of the hero whose skill lit it keeps the burn and deals its ticks
 // (`hitEnemy`), each going to the host as any hit of his does; every other game is told the foe burns and shows the
 // flames alone (`Enemy.burning`: net/sync's hit report from a guest, the snapshot's flag from the host).
-import { G } from '../state';
 import { hitEnemy, tellHost, damageNumber } from './damage';
 import { dealsDamage } from '../net/role';
 import { particles, col } from '../fx/particles';
@@ -44,7 +43,7 @@ export function updateBurns(dt: number): void {
     const b = burns[i];
     // (a foe taken out of the arena unkilled, a wave cleared away: its burn goes with it; kept, it bit a foe no
     // longer there, and the battle log listed the bites, `lab log`)
-    if (!G.enemies.includes(b.enemy)) { burns.splice(i, 1); continue; }
+    if (b.enemy.disposed) { burns.splice(i, 1); continue; }
     b.left -= dt;
     b.due -= dt;
     b.shown -= dt;

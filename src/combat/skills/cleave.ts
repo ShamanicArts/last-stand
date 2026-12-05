@@ -13,6 +13,7 @@ import { hurtsProps } from '../../net/role';
 import type { Player } from '../../entities/player';
 import type { Enemy } from '../../entities/enemy';
 import { swingOn, swingWay, type Blow } from '../fling';
+import { queryFoeRadius } from '../../world/foeGrid';
 
 type Def = Needs<'damage' | 'range' | 'arc' | 'knock'>;
 
@@ -53,7 +54,10 @@ interface SweepOpts {
 export function sweep(player: Player, def: Needs<'damage' | 'range' | 'arc'>, facing: number, opts: SweepOpts = {}): number {
   let hits = 0;
   const p = player.pos;
-  for (const e of G.enemies) {
+  const foes: Enemy[] = [];
+  queryFoeRadius(p.x, p.z, def.range, foes);
+  for (let i = 0; i < foes.length; i++) {
+    const e = foes[i];
     if (!e.alive) continue;
     const dx = e.pos.x - p.x, dz = e.pos.z - p.z, d = Math.hypot(dx, dz);
     if (d > def.range + e.radius) continue;

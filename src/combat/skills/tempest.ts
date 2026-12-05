@@ -16,6 +16,10 @@ import { blastCorpses } from '../../entities/corpse';
 import { particles, col } from '../../fx/particles';
 import { addEffect } from '../../fx/effects';
 import { rand } from '../../util';
+import { queryFoeRadius } from '../../world/foeGrid';
+import type { Enemy } from '../../entities/enemy';
+
+const _tempestFoes: Enemy[] = [];
 
 type Def = Needs<'damage' | 'radius' | 'spin'>;
 type Arc = ReturnType<typeof slashMesh>;
@@ -164,12 +168,15 @@ const skill: ChannelSkill<TempestState> = {
         life: rand(0.5, 0.8), size: rand(0.5, 0.8), sizeEnd: rand(1.2, 1.6), color: col(0x6a6050), alpha: 0.22, drag: 2.5,
       });
     }
-    for (const e of G.enemies) {
+    queryFoeRadius(p.x, p.z, def.radius, _tempestFoes);
+    for (let i = 0; i < _tempestFoes.length; i++) {
+      const e = _tempestFoes[i];
       if (!e.alive || Math.hypot(e.pos.x - p.x, e.pos.z - p.z) > def.radius + e.radius) continue;
       hitEnemy(e, def.damage * share, { by: player, skill: def, tags: def.tags, type: 'physical', knock: 0.8, from: p, blow: { dir: swingWay(p, e.pos, 1, SWIRL, 1), lift: 0.3, on: swingOn(p, e.pos, 1, e.radius) } });
       sparks(e.pos.x, e.height * 0.55, e.pos.z, 0xffe0b0, 4);
       hits++;
     }
+    _tempestFoes.length = 0;
     if (hits) sfx.tempestBite(heftOf(player));
   },
 

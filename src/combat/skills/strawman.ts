@@ -17,6 +17,10 @@ import { buildScarecrow, scarecrowOutline } from '../../entities/models/scarecro
 import { Readiness } from './readiness';
 import type { InstantSkill, Needs } from './types';
 import type { Player } from '../../entities/player';
+import type { Enemy } from '../../entities/enemy';
+import { queryFoeRadius } from '../../world/foeGrid';
+
+const _strawFoes: Enemy[] = [];
 
 type Def = Needs<'duration' | 'radius' | 'range'>;
 
@@ -130,10 +134,13 @@ const skill: InstantSkill = {
         t += dt;
         // every foe near it it can lure goes for it while it stands (one raised later takes them from an older one)
         if (t < def.duration) {
-          for (const e of G.enemies) {
+          queryFoeRadius(pos.x, pos.z, def.radius, _strawFoes);
+          for (let i = 0; i < _strawFoes.length; i++) {
+            const e = _strawFoes[i];
             if (e.lure === lure || !lurable(e) || (e.lure && e.lure.until > lure.until)) continue;
             if (Math.hypot(e.pos.x - pos.x, e.pos.z - pos.z) < def.radius) e.lure = lure;
           }
+          _strawFoes.length = 0;
         } else if (!sunk) {
           sunk = true; unlure();
           sfx.strawSink(SINK);

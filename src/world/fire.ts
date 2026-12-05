@@ -8,15 +8,16 @@
 import { rustLook } from '../engine/custom';
 import { emberLook, flameLook } from '../engine/looks/fire';
 import {
-  ClampToEdgeWrapping, ColorRepresentation, CustomBlending, Geometry, LinearFilter, LitMaterial, LookMaterial, Mat4,
-  mergeGeometries, Mesh, Node, OneFactor, OneMinusSrcAlphaFactor, PointLight, RedFormat, Vec2, Vec3, Vec4,
-  VolumeTexture,
+  ClampToEdgeWrapping, ColorRepresentation, CustomBlending, Frustum, Geometry, LinearFilter, LitMaterial, LookMaterial,
+  Mat4, mergeGeometries, Mesh, Node, OneFactor, OneMinusSrcAlphaFactor, PointLight, RedFormat, Sphere, Vec2, Vec3, Vec4,
+  VolumeTexture, WebGPUCoordinateSystem,
 } from '../engine/api/index.ts';
 import * as shapes from '../engine/api/shapes/index.ts';
 import { particles, col } from '../fx/particles';
 import { rand } from '../util';
 import { seeThrough, seeThroughFade } from '../core/seeThrough';
 import { inTheFog } from '../core/sight';
+import { G } from '../state';
 import type { Updater } from './props';
 import { runPhase } from './runPhase';
 import type { FlameUniforms } from './fireNodes';
@@ -303,6 +304,21 @@ function streamAt(at: Vec3): () => number {
   };
 }
 
+const _fireFrustum = new Frustum();
+const _fireViewProj = new Mat4();
+const _fireSphere = new Sphere();
+/** Conservative frustum check for a fire's flame volume so off-screen fires skip 3D volume texture uploads. */
+function fireBoxVisible(world: Vec3, box: Vec3): boolean {
+  const cam = G.camera;
+  if (!cam) return true;
+  cam.updateMatrixWorld();
+  _fireViewProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+  _fireFrustum.setFromProjectionMatrix(_fireViewProj, WebGPUCoordinateSystem, cam.reversedDepth);
+  _fireSphere.center.set(world.x, world.y + box.y * 0.5, world.z);
+  _fireSphere.radius = Math.hypot(box.x, box.y * 0.5, box.z) + 1.5;
+  return _fireFrustum.intersectsSphere(_fireSphere);
+}
+
 /** Builds the fire `spec` into `scene`: its bed, its flames, and the updater that burns them. */
 export function buildFire(scene: Node, spec: FireSpec, updaters: Updater[]): void {
   const { at, radius, height, light } = spec;
@@ -352,16 +368,20 @@ export function buildFire(scene: Node, spec: FireSpec, updaters: Updater[]): voi
     }
     const puff = puffAt(t, seed);
     flames.uniforms.uPuff.value = 1 + (puff - 1) * PUFF_SHOWS;
-    // (every fire at one moment of the loop, so the GPU holds two frames of it, each fire turned its own way and puffing
-    // on its own swell)
-    const moment = (t * LOOP_RATE) % LOOP.frames;
-    showMoment(moment);
-    flames.uniforms.uFrame.value = moment;
     light.intensity = spec.intensity * (1 + (puff - 1) * LIGHT_SWELL);
     // (its strength between puffs, for a measure of its light: read at a puff's moment, `lab village`'s campfire read
     // 23.8 or 29 levels of red by the checks run before it)
     light.userData.rest = spec.intensity;
     light.position.set(lightAt.x + (puff - 1) * LIGHT_SWAY, lightAt.y + (puff - 1) * LIGHT_SWAY * 2, lightAt.z);
+    // Skip 312 KB 3D volume decode/upload when this fire's flame box is outside the camera frustum;
+    // keep rising smoke/embers ticking so plumes don't pop in when panning toward a fire and RNG order stays intact.
+    if (fireBoxVisible(inWorld, box)) {
+      // (every fire at one moment of the loop, so the GPU holds two frames of it, each fire turned its own way and puffing
+      // on its own swell)
+      const moment = (t * LOOP_RATE) % LOOP.frames;
+      showMoment(moment);
+      flames.uniforms.uFrame.value = moment;
+    }
     due.embers += dt * spec.embers;
     while (due.embers >= 1) {
       due.embers -= 1;

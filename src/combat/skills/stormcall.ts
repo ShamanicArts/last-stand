@@ -18,6 +18,7 @@ import { addEffect } from '../../fx/effects';
 import type { InstantSkill, Needs } from './types';
 import type { Enemy } from '../../entities/enemy';
 import type { Player } from '../../entities/player';
+import { queryFoeRadius } from '../../world/foeGrid';
 
 type Def = Needs<'damage' | 'range' | 'radius' | 'edge' | 'color' | 'duration' | 'draw' | 'least'>;
 
@@ -84,7 +85,10 @@ const skill: InstantSkill = {
     if (far > def.range) _to.multiplyScalar(def.range / far);
     _at.set(player.pos.x + _to.x, 0, player.pos.z + _to.z);
     let middle: Enemy | null = null, nearest = SNAP;
-    for (const e of G.enemies) {
+    const snapFoes: Enemy[] = [];
+    queryFoeRadius(_at.x, _at.z, SNAP, snapFoes);
+    for (let i = 0; i < snapFoes.length; i++) {
+      const e = snapFoes[i];
       if (!e.alive || e.invulnerable) continue;
       const d = Math.hypot(e.pos.x - _at.x, e.pos.z - _at.z) - e.radius;
       if (d < nearest) { nearest = d; middle = e; }
@@ -128,7 +132,11 @@ function land(player: Player, def: Def, power: number, at: Vec3, strike: Vec3, m
     sfx.stormStrike(power);
 
     hurtPropsIn(player, at.x, at.z, radius * 0.8, PROP_DAMAGE.blast);
-    for (const e of G.enemies) {
+    const foes: Enemy[] = [];
+    queryFoeRadius(at.x, at.z, radius, foes);
+    if (middle && middle.alive && !foes.includes(middle)) foes.push(middle);
+    for (let i = 0; i < foes.length; i++) {
+      const e = foes[i];
       if (!e.alive) continue;
       const d = e === middle ? 0 : Math.hypot(e.pos.x - at.x, e.pos.z - at.z) - e.radius * 0.5;
       if (d >= radius) continue;

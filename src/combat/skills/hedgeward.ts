@@ -28,6 +28,10 @@ import { rubble } from '../../fx/rubble';
 import { sfx } from '../../core/audio';
 import { addShake } from '../../core/renderer';
 import { additive } from '../../core/materials';
+import { queryFoeBox } from '../../world/foeGrid';
+import type { Enemy } from '../../entities/enemy';
+
+const _hedgeFoes: Enemy[] = [];
 import { groundHeight } from '../../world/arena';
 import { floorPatch, lay } from '../../fx/floorPatch';
 import { addWard, circlesAlong, nearestOnWard, removeWard, wardAt, type Ward } from '../../world/wards';
@@ -100,9 +104,21 @@ function clearAt(p: Placement, height: number): boolean {
   const R = G.arena.radius - EDGE_IN;
   const circles = circlesAlong(p.ax, p.az, p.bx, p.bz, HALF, height);
   const meets = (o: { x: number; z: number; r: number }, c: Obstacle) => Math.hypot(o.x - c.x, o.z - c.z) < o.r + c.r;
-  const foes = G.enemies.filter((e) => e.alive).map((e) => ({ x: e.pos.x, z: e.pos.z, r: e.radius }));
-  return circles.every((c) => Math.hypot(c.x, c.z) < R - c.r && !G.arena.obstacles.some((o) => meets(o, c))
-    && !foes.some((o) => meets(o, c)));
+  const minX = Math.min(p.ax, p.bx) - HALF, maxX = Math.max(p.ax, p.bx) + HALF;
+  const minZ = Math.min(p.az, p.bz) - HALF, maxZ = Math.max(p.az, p.bz) + HALF;
+  queryFoeBox(minX, minZ, maxX, maxZ, _hedgeFoes);
+  let ok = true;
+  for (let i = 0; i < circles.length; i++) {
+    const c = circles[i];
+    if (Math.hypot(c.x, c.z) >= R - c.r || G.arena.obstacles.some((o) => meets(o, c))) { ok = false; break; }
+    for (let j = 0; j < _hedgeFoes.length; j++) {
+      const e = _hedgeFoes[j];
+      if (e.alive && Math.hypot(e.pos.x - c.x, e.pos.z - c.z) < e.radius + c.r) { ok = false; break; }
+    }
+    if (!ok) break;
+  }
+  _hedgeFoes.length = 0;
+  return ok;
 }
 
 /** Whether a prop he can't see over stands between him and the wall's middle. */

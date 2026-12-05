@@ -7,7 +7,7 @@ import {
   Outline, Vec2, Vec3,
 } from '../../engine/api/index.ts';
 import * as shapes from '../../engine/api/shapes/index.ts';
-import { taperTube, twist, scaleUV } from './armor';
+import { taperTube, twist, scaleUV, vertexNormals } from './armor';
 import { clamp } from '../../util';
 
 /** half the riser's length, to the limbs' pockets, which stand this far in front of the grip (a deflexed riser) */
@@ -295,6 +295,9 @@ export class Bow {
   /** half the string the draw fingers hold straight (m: `fanHold`), its middle the nocking point, a fan's arrows nocked side
    *  by side along it; the line through the rest is that much higher up the bow (`restY`). Set before `set` */
   hold = 0;
+  private lastPull = NaN;
+  private lastRing = NaN;
+  private lastHold = NaN;
 
   constructor(m: BowMaterials) {
     const g = this.group;
@@ -361,6 +364,7 @@ export class Bow {
     }
     this.limbGeo = new Geometry();
     this.limbGeo.setAttribute('position', new Attribute(pos, 3).setUsage(DynamicDrawUsage));
+    this.limbGeo.setAttribute('normal', new Attribute(new Float32Array(n * 3), 3).setUsage(DynamicDrawUsage));
     // (the grain along the limb; its back pale sapwood and its belly heartwood, as a stave is cut from the trunk: with no uvs
     // the maps showed one texel, and the weathered wood's brown under a dark tint was black)
     const uv = new Float32Array(n * 2), col = new Float32Array(n * 3), lin = new Color();
@@ -423,6 +427,11 @@ export class Bow {
    * bow (`pull` 0) rings with `ring`, an added bend (rad/m, negative: forward past rest), the string straight.
    */
   set(pull: number, ring = 0): void {
+    // Skip redundant CPU geometry rebuilds, normal recomputation, and GPU buffer uploads when the bow hasn't flexed.
+    if (pull === this.lastPull && ring === this.lastRing && this.hold === this.lastHold) return;
+    this.lastPull = pull;
+    this.lastRing = ring;
+    this.lastHold = this.hold;
     if (pull > 1e-4) {
       // (the string's two halves, tip to nock, against its length: the bend that matches by bisection)
       this.nock.set(0, REST_Y + this.hold, -this.brace - pull);
@@ -454,7 +463,7 @@ export class Bow {
       }
     }
     pos.needsUpdate = true;
-    this.limbGeo.computeVertexNormals();
+    vertexNormals(this.limbGeo);
     this.limbGeo.computeBoundingSphere();
     // the string's two halves, tip to the held stretch's ends, and that stretch, served
     [this.tipU, this.tipL].forEach((tip, i) => {

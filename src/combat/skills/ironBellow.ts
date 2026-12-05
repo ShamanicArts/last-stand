@@ -19,6 +19,8 @@ import { groundHeight } from '../../world/ground';
 import { hurtPropsIn, PROP_DAMAGE } from '../../world/destructible';
 import type { InstantSkill, Needs } from './types';
 import { blastCorpses } from '../../entities/corpse';
+import { queryFoeRadius } from '../../world/foeGrid';
+import type { Enemy } from '../../entities/enemy';
 
 type Def = Needs<'damage' | 'radius' | 'knock' | 'absorbPct' | 'duration'>;
 const GOLD = 0xffc85a;
@@ -121,7 +123,10 @@ const skill: InstantSkill = {
     addShake(0.3);
     sfx.bellow();
     hurtPropsIn(player, c.x, c.z, def.radius, PROP_DAMAGE.burst);
-    for (const e of G.enemies) {
+    const foes: Enemy[] = [];
+    queryFoeRadius(c.x, c.z, def.radius, foes);
+    for (let i = 0; i < foes.length; i++) {
+      const e = foes[i];
       if (e.alive && Math.hypot(e.pos.x - c.x, e.pos.z - c.z) < def.radius + e.radius) {
         hitEnemy(e, def.damage, { by: player, skill: def, tags: ['physical'], type: 'physical', knock: def.knock, from: c, blow: { lift: 0.25, force: 1.1 } });
       }

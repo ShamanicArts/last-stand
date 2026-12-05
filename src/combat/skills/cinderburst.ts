@@ -16,6 +16,7 @@ import { hurtPropsIn, PROP_DAMAGE } from '../../world/destructible';
 import type { InstantSkill, Needs } from './types';
 import type { Enemy } from '../../entities/enemy';
 import type { Player } from '../../entities/player';
+import { queryFoeRadius } from '../../world/foeGrid';
 
 type Def = Needs<'damage' | 'speed' | 'range' | 'radius' | 'edge' | 'color' | 'trailEnd' | 'burn'>;
 
@@ -27,7 +28,11 @@ function burstAt(player: Player, def: Def, at: Vec3, struck: Enemy | null, way: 
   addShake(0.08);
   sfx.cinderBurst();
   hurtPropsIn(player, at.x, at.z, def.radius * 0.8, PROP_DAMAGE.blast);
-  for (const e of G.enemies) {
+  const foes: Enemy[] = [];
+  queryFoeRadius(at.x, at.z, def.radius, foes);
+  if (struck && struck.alive && !foes.includes(struck)) foes.push(struck);
+  for (let i = 0; i < foes.length; i++) {
+    const e = foes[i];
     if (!e.alive) continue;
     const d = e === struck ? 0 : Math.hypot(e.pos.x - at.x, e.pos.z - at.z) - e.radius * 0.5;
     if (d >= def.radius) continue;

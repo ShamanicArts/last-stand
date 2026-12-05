@@ -21,6 +21,7 @@ import { fistMark, heatOf } from './savageFists';
 import type { InstantSkill, Needs } from './types';
 import type { Enemy } from '../../entities/enemy';
 import type { Player } from '../../entities/player';
+import { queryFoeRadius } from '../../world/foeGrid';
 
 type Def = Needs<'damage' | 'perStack' | 'range' | 'arc' | 'radius' | 'knock'>;
 
@@ -97,7 +98,10 @@ function formOf(player: Player): number {
 /** The foe the hook goes into: the nearest within its reach and arc before him. */
 function before(player: Player, def: Def): Enemy | null {
   let best: Enemy | null = null, bd = Infinity;
-  for (const e of G.enemies) {
+  const foes: Enemy[] = [];
+  queryFoeRadius(player.pos.x, player.pos.z, def.range, foes);
+  for (let i = 0; i < foes.length; i++) {
+    const e = foes[i];
     if (!e.alive || e.spawning) continue;
     const dx = e.pos.x - player.pos.x, dz = e.pos.z - player.pos.z, d = Math.hypot(dx, dz);
     if (d > def.range + e.radius || d >= bd) continue;
@@ -147,7 +151,10 @@ const skill: InstantSkill = {
       return;
     }
     if (first) strike(first, def.knock, -0.2);
-    for (const e of G.enemies) {
+    const slamFoes: Enemy[] = [];
+    queryFoeRadius(at.x, at.z, def.radius, slamFoes);
+    for (let i = 0; i < slamFoes.length; i++) {
+      const e = slamFoes[i];
       if (e.alive && Math.hypot(e.pos.x - at.x, e.pos.z - at.z) <= def.radius + e.radius) strike(e, form === 2 ? def.knock * 1.5 : def.knock * 0.6, form === 2 ? 0.6 : -0.2);
     }
     hurtPropsIn(player, at.x, at.z, def.radius, PROP_DAMAGE.zone);

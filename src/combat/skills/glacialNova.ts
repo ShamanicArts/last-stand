@@ -12,6 +12,8 @@ import { blastCorpses } from '../../entities/corpse';
 import type { SkillDef } from '../../types';
 import { rand } from '../../util';
 import { tunable } from '../../core/tuning';
+import { queryFoeRadius } from '../../world/foeGrid';
+import type { Enemy } from '../../entities/enemy';
 
 const ICE = 0x8fd8ff;
 /** Its rings (#214): the ice ring alone (`rings` 1), or with a white one inside it (2, compared in the lab: `--tune
@@ -45,7 +47,10 @@ const skill: InstantSkill = {
       });
     }
     hurtPropsIn(player, c.x, c.z, def.radius, PROP_DAMAGE.burst);
-    for (const e of G.enemies) {
+    const foes: Enemy[] = [];
+    queryFoeRadius(c.x, c.z, def.radius, foes);
+    for (let i = 0; i < foes.length; i++) {
+      const e = foes[i];
       if (!e.alive) continue;
       if (Math.hypot(e.pos.x - c.x, e.pos.z - c.z) < def.radius + e.radius) {
         hitEnemy(e, def.damage, { by: player, skill: def, tags: def.tags, type: 'cold', freeze: def.freeze, knock: 2, from: c, blow: { lift: 0.5 } });

@@ -26,6 +26,9 @@ import type { Enemy } from '../../entities/enemy';
 import { addField } from '../../entities/corpse';
 import { ploughOf, throwPloughed, touchesAny } from '../../entities/carry';
 import { heftOf, loadOf, paceOf, stunOf } from '../ram';
+import { queryFoeBox } from '../../world/foeGrid';
+
+const _rushFoes: Enemy[] = [];
 
 type Def = Needs<'damage' | 'range' | 'speed'>;
 const EMBER = 0xffb46a, DUST = 0x2a241c;
@@ -156,9 +159,21 @@ const skill: InstantSkill = {
       }
       hurtPropsIn(player, p.x, p.z, REACH, PROP_DAMAGE.trample, struck);
       // (a foe the ones it carries run into is met too: carried on with them, not shoved aside off them)
-      const riding = G.enemies.filter((e) => e.carried?.by === player);
       const touch = TOUCH + Math.hypot(player.vel.x, player.vel.z) * G.dt;
-      for (const e of G.enemies) {
+      let minX = p.x - REACH, maxX = p.x + REACH, minZ = p.z - REACH, maxZ = p.z + REACH;
+      const riding: Enemy[] = [];
+      for (const e of hit) {
+        if (e.carried?.by !== player) continue;
+        riding.push(e);
+        const pad = e.radius + touch;
+        if (e.pos.x - pad < minX) minX = e.pos.x - pad;
+        if (e.pos.x + pad > maxX) maxX = e.pos.x + pad;
+        if (e.pos.z - pad < minZ) minZ = e.pos.z - pad;
+        if (e.pos.z + pad > maxZ) maxZ = e.pos.z + pad;
+      }
+      queryFoeBox(minX, minZ, maxX, maxZ, _rushFoes);
+      for (let i = 0; i < _rushFoes.length; i++) {
+        const e = _rushFoes[i];
         if (!e.alive || hit.has(e)) continue;
         const near = Math.hypot(e.pos.x - p.x, e.pos.z - p.z) <= REACH + e.radius;
         if (!near && !touchesAny(e, riding, touch)) continue;
@@ -179,6 +194,7 @@ const skill: InstantSkill = {
         addShake(0.2);
         sfx.bullHit();
       }
+      _rushFoes.length = 0;
       // (its load slows it from its own pace, and at its most, or at a boss, it stops where it is: his own game's)
       if (def.push && player.local && d.t < d.dur) {
         const pace = blocked ? 0 : paceOf(def.push, loadOf(def.push, carried, player.stats.damagePct));

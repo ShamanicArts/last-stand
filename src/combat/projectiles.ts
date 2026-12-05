@@ -24,6 +24,42 @@ const _nearFoes: Enemy[] = [];
 
 const coreGeo = shapes.sphere(1, 12, 8);
 const matCache = new Map<string, Material>();
+const meshPool = new Map<Material, Mesh[]>();
+const MAX_POOL_PER_MAT = 64;
+
+/** Borrow a pooled projectile `Mesh` matching `(geo, mat)` from `G.scene` (zero `Draws.add`/`remove` churn during combat). */
+export function borrowProjectileMesh(geo: typeof coreGeo, mat: Material, name = 'projectile'): Mesh {
+  const bucket = meshPool.get(mat);
+  if (bucket) {
+    for (let i = bucket.length - 1; i >= 0; i--) {
+      if (bucket[i].geometry === geo) {
+        const mesh = bucket.splice(i, 1)[0];
+        mesh.visible = true;
+        if (mesh.parent !== G.scene) G.scene.add(mesh);
+        return mesh;
+      }
+    }
+  }
+  const mesh = new Mesh(geo, mat);
+  mesh.name = name;
+  G.scene.add(mesh);
+  return mesh;
+}
+
+function releaseProjectileMesh(mesh: Mesh): void {
+  const mat = mesh.material as Material;
+  let bucket = meshPool.get(mat);
+  if (!bucket) {
+    bucket = [];
+    meshPool.set(mat, bucket);
+  }
+  if (bucket.length < MAX_POOL_PER_MAT) {
+    mesh.visible = false;
+    bucket.push(mesh);
+  } else {
+    G.scene.remove(mesh);
+  }
+}
 /** A hostile bolt's core is energy, not a ball: added light, brightest in the middle, fading to a soft rim (its
  *  look, `ORB_HOOKS`). */
 const ORB_DRAW = { transparent: true, blending: AdditiveBlending, depthWrite: false } as const;
@@ -89,6 +125,8 @@ export interface ProjectileOpts {
   ignore?: Set<Enemy>;
   /** a mesh of its own instead of the glowing core (sized by the caller) */
   mesh?: Mesh;
+  /** true when `mesh` was acquired via `borrowProjectileMesh` and should be recycled back to the pool on kill */
+  pooledMesh?: boolean;
   /** every frame of its flight, after it moved (its own look: spin, trail...) */
   tick?(proj: Projectile, dt: number): void;
   onHit?(target: Enemy | Player, proj: Projectile): void;
@@ -147,6 +185,7 @@ export class Projectile {
   readonly tick?: ProjectileOpts['tick'];
   /** its own mesh (not a glowing core): it may come close to the lens */
   readonly ownMesh: boolean;
+  private readonly pooledMesh: boolean;
   /** the mesh's full scale */
   readonly size: number;
   readonly onExpire?: ProjectileOpts['onExpire'];
@@ -182,6 +221,7 @@ export class Projectile {
     this.onHit = o.onHit;
     this.tick = o.tick;
     this.ownMesh = !!o.mesh;
+    this.pooledMesh = !o.mesh || !!o.pooledMesh;
     this.onExpire = o.onExpire;
     this.onProp = o.onProp;
     this.tip = o.tip ?? 0;
@@ -190,12 +230,17 @@ export class Projectile {
     this.judged = o.judged ?? new Set();
     this.trail = o.trail;
     this.color = o.color ?? 0xffffff;
-    this.mesh = o.mesh ?? new Mesh(coreGeo, coreMat(this.color, o.intensity ?? 4, this.hostile));
-    this.mesh.name = 'projectile';
-    if (!o.mesh) this.mesh.scale.setScalar(o.size ?? 0.12);
+    if (o.mesh) {
+      this.mesh = o.mesh;
+      this.mesh.name = 'projectile';
+      this.mesh.position.copy(this.pos);
+      if (this.mesh.parent !== G.scene) G.scene.add(this.mesh);
+    } else {
+      this.mesh = borrowProjectileMesh(coreGeo, coreMat(this.color, o.intensity ?? 4, this.hostile));
+      this.mesh.scale.setScalar(o.size ?? 0.12);
+      this.mesh.position.copy(this.pos);
+    }
     this.size = this.mesh.scale.x;
-    this.mesh.position.copy(this.pos);
-    G.scene.add(this.mesh);
     const lo = { color: this.color, intensity: o.glow, distance: 6, life: 1, hold: 99, follow: this.mesh };
     this.light = !o.glow ? null : this.hostile ? flashFree(lo) : flash(lo);
   }
@@ -449,7 +494,8 @@ export class Projectile {
     // (once: a shot its flight ended may still strike the foe it went through first)
     if (!this.alive) return false;
     this.alive = false;
-    G.scene.remove(this.mesh);
+    if (this.pooledMesh) releaseProjectileMesh(this.mesh);
+    else G.scene.remove(this.mesh);
     release(this.light);
     return false;
   }
@@ -483,6 +529,11 @@ export function updateProjectiles(dt: number): void {
 export function clearProjectiles(): void {
   for (const p of G.projectiles) if (p.alive) p.kill();
   G.projectiles.length = 0;
+  for (const bucket of meshPool.values()) {
+    for (let i = 0; i < bucket.length; i++) G.scene.remove(bucket[i]);
+    bucket.length = 0;
+  }
+  meshPool.clear();
 }
 
 // (its effect's shader listed for the engine as this module loads: joined with the other effects')

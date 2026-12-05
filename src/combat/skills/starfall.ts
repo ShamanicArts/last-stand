@@ -28,6 +28,7 @@ import type { Player } from '../../entities/player';
 type Def = Needs<'damage' | 'shards' | 'radius' | 'edge' | 'scatter' | 'chill'>;
 import type { SkillDef } from '../../types';
 import { rand } from '../../util';
+import { queryFoeRadius } from '../../world/foeGrid';
 
 const COLOR = 0x5dffa8, CORE = 0xd8fff0, ICE = 0x9fe6ff;
 const FALL_TIME = 0.38;
@@ -117,7 +118,10 @@ function impact(player: Player, def: Def, p: Vec3, fall: Fall): void {
   addShake(0.16);
   sfx.starfallImpact();
   hurtPropsIn(player, p.x, p.z, def.radius * 0.8, PROP_DAMAGE.blast);
-  for (const e of G.enemies) {
+  const foes: Enemy[] = [];
+  queryFoeRadius(p.x, p.z, def.radius, foes);
+  for (let i = 0; i < foes.length; i++) {
+    const e = foes[i];
     if (!e.alive) continue;
     const d = Math.hypot(e.pos.x - p.x, e.pos.z - p.z) - e.radius * 0.5;
     if (d < def.radius) {

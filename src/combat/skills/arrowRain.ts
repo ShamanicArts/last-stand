@@ -21,6 +21,7 @@ import { floorPatch, lay } from '../../fx/floorPatch';
 import { sfx } from '../../core/audio';
 import { heroColour } from '../../data/heroColours';
 import { groundHeight } from '../../world/arena';
+import { queryFoeRadius } from '../../world/foeGrid';
 import { arrowGeometry, ARROW } from '../../entities/models/bow';
 import { clamp, rand, smooth } from '../../util';
 import { arrowBlow, arrowMat, arrowMesh, intoGround, intoProp, intoFoe, intoWater, inWater, fetchSound, reloadSound, FWD, streakGeo, streakMat } from './ranger';
@@ -156,14 +157,19 @@ function propAt(p: Vec3, past: Set<Obstacle> | undefined): Obstacle | null {
   return null;
 }
 
+const _rainFoes: Enemy[] = [];
 function struck(p: Vec3): Enemy | null {
-  for (const e of G.enemies) {
+  queryFoeRadius(p.x, p.z, STRIKE, _rainFoes);
+  let hit: Enemy | null = null;
+  for (let i = 0; i < _rainFoes.length; i++) {
+    const e = _rainFoes[i];
     if (!e.alive || e.invulnerable) continue;
-    const y0 = e.obj.position.y;
+    const y0 = e.worldY;
     if (p.y > y0 + e.height || p.y < y0 - 0.2) continue;
-    if ((e.pos.x - p.x) ** 2 + (e.pos.z - p.z) ** 2 < (e.radius + STRIKE) ** 2) return e;
+    if ((e.pos.x - p.x) ** 2 + (e.pos.z - p.z) ** 2 < (e.radius + STRIKE) ** 2) { hit = e; break; }
   }
-  return null;
+  _rainFoes.length = 0;
+  return hit;
 }
 
 const skill: ChannelSkill<RainState> = {

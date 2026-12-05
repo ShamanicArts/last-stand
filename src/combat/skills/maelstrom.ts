@@ -12,7 +12,13 @@ import { rand } from '../../util';
 import { addField } from '../../entities/corpse';
 import { GRAVITY, type Field } from '../../entities/ragdoll';
 import { groundHeight } from '../../world/ground';
+import { queryFoeRadius } from '../../world/foeGrid';
 import { swingWay } from '../fling';
+import type { Enemy } from '../../entities/enemy';
+
+const _pullFoes: Enemy[] = [];
+const _hitFoes: Enemy[] = [];
+const _inside: Enemy[] = [];
 
 const FIRE = 0xff8a3c, LASH = 0xffc070;
 /** its light's peak, coming and going with its fade (at full from the first frame, it lit the scene at once), and its
@@ -81,7 +87,9 @@ const skill: InstantSkill = {
         strength = fade;
 
         // pull
-        for (const e of G.enemies) {
+        queryFoeRadius(pos.x, pos.z, def.radius * 1.6, _pullFoes);
+        for (let i = 0; i < _pullFoes.length; i++) {
+          const e = _pullFoes[i];
           if (!e.alive || e.boss) continue;
           const dx = pos.x - e.pos.x, dz = pos.z - e.pos.z, d = Math.hypot(dx, dz);
           if (d < def.radius * 1.6 && d > 0.3) {
@@ -89,30 +97,39 @@ const skill: InstantSkill = {
             e.knock.z += (dz / d) * def.pull * dt * 4 * (1 - (e.def.knockbackResist || 0));
           }
         }
+        _pullFoes.length = 0;
 
         // damage ticks, and now and then a lash of lightning from its wall at the foes in it
         tick += dt;
         lash += dt;
         if (tick >= TICK && t < def.duration - 0.2) {
           tick -= TICK;
-          const inside = G.enemies.filter((e) => e.alive && Math.hypot(e.pos.x - pos.x, e.pos.z - pos.z) < def.radius + e.radius);
+          _inside.length = 0;
+          queryFoeRadius(pos.x, pos.z, def.radius, _hitFoes);
+          for (let i = 0; i < _hitFoes.length; i++) {
+            const e = _hitFoes[i];
+            if (e.alive && Math.hypot(e.pos.x - pos.x, e.pos.z - pos.z) < def.radius + e.radius) _inside.push(e);
+          }
+          _hitFoes.length = 0;
           hurtPropsIn(player, pos.x, pos.z, def.radius, PROP_DAMAGE.zone * TICK);
           // (what it kills burns, and goes round with it)
-          for (const e of inside) {
+          for (let i = 0; i < _inside.length; i++) {
+            const e = _inside[i];
             const blow = { dir: swingWay(pos, e.pos, 1, 1, -0.3), lift: 0.6, style: 'burn' as const };
             hitEnemy(e, def.damage * TICK, { by: player, skill: def, tags: def.tags, type: 'lightning', silent: true,
               from: pos, blow });
           }
-          if (inside.length && lash >= LASH_EVERY) {
+          if (_inside.length && lash >= LASH_EVERY) {
             lash = 0;
             const ground = storm.group.position.y;
-            for (const e of inside.sort(() => Math.random() - 0.5).slice(0, LASHED)) {
+            for (const e of _inside.sort(() => Math.random() - 0.5).slice(0, LASHED)) {
               const from = storm.pointOn(pos.x, ground, pos.z, rand(1.8, 3), Math.atan2(e.pos.z - pos.z, e.pos.x - pos.x));
               const to = new Vec3(e.pos.x, e.pos.y + e.height * 0.6, e.pos.z);
               lightning(from, to, { color: LASH, intensity: 3.5, width: 0.05, branches: 1 });
             }
             sfx.zap();
           }
+          _inside.length = 0;
         }
         return t < def.duration;
       },

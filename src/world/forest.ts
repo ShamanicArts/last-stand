@@ -925,36 +925,23 @@ export function buildRootGate(scene: Node, wall: Wall, angle: number, rockMat: M
   updaters: Updater[], place?: GatePlace): Portal {
   const g = new Node();
   const half = GATE_W / 2 + 0.45;
+  const arches: Geometry[] = [], vines: Geometry[] = [], roots: Geometry[] = [], boulders: Geometry[] = [];
   const hang: Geometry[] = [], ivy: Geometry[] = [];
-  // two twisted roots rising from each side and meeting overhead
+  // two twisted roots rising from each side and meeting overhead (merged per material to cut 12 static meshes/gate to 4)
   for (const s of [-1, 1]) {
     const pts = [[s * (half + 0.5), 0, 0.3], [s * half, 1.6, 0], [s * (half - 0.1), 3.4, -0.1], [s * (half - 0.9), 4.8, 0], [s * 0.2, 5.3, 0.05]];
     const curve = new CatmullRom3(pts.map(([x, y, z]) => new Vec3(x, y, z)));
-    const tube = new Mesh(taperedTube(curve, 0.7, 0.28), M.archMat);
-    tube.name = 'gate arch';
-    tube.castShadow = tube.receiveShadow = true;
-    g.add(tube);
+    arches.push(taperedTube(curve, 0.7, 0.28));
     // a thinner root twisting around it
     const vine = new CatmullRom3(pts.map(([x, y, z], i) => new Vec3(x + Math.sin(i * 1.9) * 0.45 * s, y, z + Math.cos(i * 1.9) * 0.45)));
-    const v = new Mesh(taperedTube(vine, 0.26, 0.1), M.vineMat);
-    v.name = 'gate vine';
-    v.castShadow = true;
-    g.add(v);
+    vines.push(taperedTube(vine, 0.26, 0.1));
     // roots splaying from its foot into the ground
     for (let k = 0; k < 3; k++) {
       const a = (k - 1) * 0.7 + (s < 0 ? Math.PI : 0), c = Math.cos(a), sn = Math.sin(a), x0 = s * (half + 0.5);
-      const root = new Mesh(taperTube([V(x0, 0.4, 0.3), V(x0 + c * 0.8, 0.12, 0.3 + sn * 0.8), V(x0 + c * 1.6, -0.05, 0.3 + sn * 1.5)], (t) => 0.3 * (1 - t * 0.8), 10, 7), M.rootMat);
-      root.castShadow = root.receiveShadow = true;
-      root.name = 'gate roots';
-      g.add(root);
+      roots.push(taperTube([V(x0, 0.4, 0.3), V(x0 + c * 0.8, 0.12, 0.3 + sn * 0.8), V(x0 + c * 1.6, -0.05, 0.3 + sn * 1.5)], (t) => 0.3 * (1 - t * 0.8), 10, 7));
     }
     // boulder at the foot
-    const boulder = new Mesh(boulderGeo(Math.round(angle * 10) + s, 0.9), rockMat);
-    boulder.name = 'gate boulder';
-    boulder.position.set(s * (half + 1.3), 0.3, 0.2);
-    boulder.scale.set(1.1, 0.9, 1.3);
-    boulder.castShadow = boulder.receiveShadow = true;
-    g.add(boulder);
+    boulders.push(boulderGeo(Math.round(angle * 10) + s, 0.9).scale(1.1, 0.9, 1.3).translate(s * (half + 1.3), 0.3, 0.2));
     // moss hanging in beards from the arch, ivy climbing it
     for (let k = 0; k < 5; k++) {
       const p = curve.getPointAt(0.45 + k * 0.12);
@@ -965,6 +952,15 @@ export function buildRootGate(scene: Node, wall: Wall, angle: number, rockMat: M
       ivy.push(shapes.plane(0.22, 0.3).rotateX(-0.4).rotateY(a).translate(p.x + Math.cos(a) * w, p.y + 0.1, p.z + Math.sin(a) * w));
     }
   }
+  const archM = new Mesh(mergeAll(arches), M.archMat);
+  archM.name = 'gate arch'; archM.castShadow = archM.receiveShadow = true;
+  const vineM = new Mesh(mergeAll(vines), M.vineMat);
+  vineM.name = 'gate vine'; vineM.castShadow = true;
+  const rootM = new Mesh(mergeAll(roots), M.rootMat);
+  rootM.name = 'gate roots'; rootM.castShadow = rootM.receiveShadow = true;
+  const boulderM = new Mesh(mergeAll(boulders), rockMat);
+  boulderM.name = 'gate boulder'; boulderM.castShadow = boulderM.receiveShadow = true;
+  g.add(archM, vineM, rootM, boulderM);
   const hangM = new Mesh(mergeAll(hang), M.hangMat);
   const ivyM = new Mesh(mergeAll(ivy), M.ivyMat);
   hangM.receiveShadow = ivyM.receiveShadow = true;
