@@ -511,8 +511,9 @@ function trySimplifyTier(kind: SwarmKind, far: boolean): void {
     const rawTris = (g.index ? g.index.count : (g.attributes.position as Attribute).count) / 3;
     const mult = kind.slotDoubleSided[s] ? 2 : 1;
 
-    // Pure emissive parts (eyes, runes, glowcaps, witch orbs) keep full geometry at both tiers so tiny glows never collapse.
-    if (isPureEmissive && rawTris <= 450 && g.index) {
+    // Pure emissive tiny accents (eyes, runes, glowcaps, witch orbs) keep full geometry on mid, and <= 120 tris on far
+    // so tiny glows never collapse without keeping 280+ tri emissive armor/cracks unsimplified across 2k distant foes.
+    if (isPureEmissive && rawTris <= (far ? 120 : 450) && g.index) {
       perSlot.push(g.index);
       totalIndices += g.index.count * mult;
       continue;
@@ -525,8 +526,9 @@ function trySimplifyTier(kind: SwarmKind, far: boolean): void {
       continue;
     }
 
-    // Emissive slots and small accents stay on mid (`swarm`) even in the far tier; large DoubleSide bodies (e.g. robes, leaf canopies >= 600 tris) simplify cleanly in far.
-    const keepOnMid = isPureEmissive || rawTris < 320 || (kind.slotDoubleSided[s] && rawTris < 600);
+    // Only tiny emissive/accent slots stay on mid (`swarm`) in the far tier; large emissive bodies (e.g. magma-veined
+    // brute torsos at 5,800+ tris) and medium DoubleSide robes/canopies simplify down to `swarmFar`.
+    const keepOnMid = (isPureEmissive && rawTris <= 250) || rawTris < 120 || (kind.slotDoubleSided[s] && rawTris < 400);
     const slotUse = (far && !keepOnMid) ? 'swarmFar' : 'swarm';
     const coarse = slotUse === 'swarmFar' ? swarmFarFoeIndex(g) : swarmFoeIndex(g);
     if (!coarse && !detailSettled(g, slotUse)) {

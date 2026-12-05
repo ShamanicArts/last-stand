@@ -28,8 +28,8 @@ const DETAIL: Record<Use, Detail> = {
   foeShadow: { share: 0.2, error: 0.025, sloppy: 0.05 },
   // (GPU-instanced swarm mid LOD: nearby swarm foes right outside live rigs — preserves moss strands & fine silhouette)
   swarm: { share: 0.16, error: 0.02, sloppy: 0.035 },
-  // (GPU-instanced swarm far LOD: clean 1-bone silhouette for distant crowds; emissive/small accent slots stay on mid)
-  swarmFar: { share: 0.075, error: 0.035, sloppy: 0.05 },
+  // (GPU-instanced swarm far LOD: clean 1-bone silhouette for distant crowds; tiny emissive accents stay crisp)
+  swarmFar: { share: 0.05, error: 0.055, sloppy: 0.085 },
 };
 /** the fewest triangles worth simplifying */
 const WORTH = 60;

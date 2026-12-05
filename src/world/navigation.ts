@@ -60,8 +60,10 @@ export function forgetFields(): void {
   rebuiltAt = -1;
 }
 
-/** Exposes an active, up-to-date flow-field gradient buffer tagged with its player slot, trample policy, and max radius. */
-export function flowFieldForWasm(): {
+/** Exposes an active, up-to-date flow-field gradient buffer tagged with its player slot, trample policy, and max radius.
+ *  When `ensureR` > 0 and no field is active yet for `G.player`, lazily builds one so SwarmCore stays on its fast path
+ *  even when straight-line LOS succeeds or breakable props were recently trampled. */
+export function flowFieldForWasm(ensureR = 0): {
   n: number;
   cell: number;
   half: number;
@@ -73,17 +75,31 @@ export function flowFieldForWasm(): {
   dirX: Float32Array;
   dirZ: Float32Array;
 } | null {
-  if (!grid || fields.size === 0 || grid.obstacles !== G.arena.obstacles || grid.rev !== propState.rev) return null;
-  for (const [key, f] of fields.entries()) {
-    if (f.t <= 0) continue;
-    const trample = key >= 100000;
-    const slot = Math.floor((key % 100000) / 1000);
-    const p = G.players.find((q) => q.slot === slot && q.active);
-    if (!p || f.cell !== cellOf(grid, p.pos.x, p.pos.z)) continue;
-    return {
-      n: grid.n, cell: CELL, half: grid.half, t: f.t, targetCell: f.cell,
-      slot, trample, r: f.r, dirX: f.dirX, dirZ: f.dirZ,
-    };
+  if (!G.arena?.wall || G.arena.room) return null;
+  if (grid && grid.obstacles === G.arena.obstacles && grid.rev !== propState.rev) getGrid();
+  if (grid && fields.size > 0 && grid.obstacles === G.arena.obstacles && grid.rev === propState.rev) {
+    for (const [key, f] of fields.entries()) {
+      if (f.cell < 0) continue;
+      const trample = key >= 100000;
+      const slot = Math.floor((key % 100000) / 1000);
+      const p = G.players.find((q) => q.slot === slot && q.active);
+      if (!p || f.cell !== cellOf(grid, p.pos.x, p.pos.z)) continue;
+      return {
+        n: grid.n, cell: CELL, half: grid.half, t: f.t, targetCell: f.cell,
+        slot, trample, r: f.r, dirX: f.dirX, dirZ: f.dirZ,
+      };
+    }
+  }
+  if (ensureR > 0 && G.player?.active) {
+    const g = getGrid();
+    const p = G.player;
+    const f = getField(g, ensureR, p.pos.x, p.pos.z, p.slot);
+    if (f.cell >= 0) {
+      return {
+        n: g.n, cell: CELL, half: g.half, t: f.t, targetCell: f.cell,
+        slot: p.slot, trample: ensureR >= TRAMPLES_FROM, r: f.r, dirX: f.dirX, dirZ: f.dirZ,
+      };
+    }
   }
   return null;
 }
@@ -94,9 +110,14 @@ function getGrid(): Grid {
   const obstacles = G.arena.obstacles;
   if (grid?.obstacles === obstacles && grid.rev === propState.rev) return grid;
   if (grid?.obstacles === obstacles) {
-    patchGrid(grid);
+    const firmChanged = patchGrid(grid);
     grid.rev = propState.rev;
-    fields.clear();
+    if (firmChanged) {
+      fields.clear();
+    } else {
+      // Breakable prop changes never alter `g.firm`, so trampler flow fields (`key >= 100000`) stay valid.
+      for (const key of fields.keys()) if (key < 100000) fields.delete(key);
+    }
     return grid;
   }
   // the outermost cells lie beyond the wall, so they're never open: no bounds checks needed
@@ -179,13 +200,16 @@ export function gridAgainstWhole(): { cells: number; differ: number } {
   return { cells: whole.clear.length, differ };
 }
 
-/** The grid brought to the obstacles standing now: what's gone taken out where it reached, what's come laid in. */
-function patchGrid(g: Grid): void {
+/** The grid brought to the obstacles standing now: what's gone taken out where it reached, what's come laid in.
+ *  Returns true if any non-breakable (`firm`) obstacle changed. */
+function patchGrid(g: Grid): boolean {
   const now = new Set(g.obstacles);
   const gone: Laid[] = [];
+  let firmChanged = false;
   for (const [o, laid] of g.standing) {
     if (now.has(o) && sameLaid(laid, o)) continue;
     gone.push(laid);
+    if (!laid.breaks) firmChanged = true;
     g.standing.delete(o);
   }
   const come: Laid[] = [];
@@ -194,9 +218,11 @@ function patchGrid(g: Grid): void {
     const laid = laidOf(o);
     g.standing.set(o, laid);
     come.push(laid);
+    if (!laid.breaks) firmChanged = true;
   }
   if (!NAV_CANARY.leaveGone) for (const laid of gone) clearUnder(g, laid);
   for (const laid of come) layWithin(g, laid, 0, g.n - 1, 0, g.n - 1);
+  return firmChanged;
 }
 
 const cellOf = (g: Grid, x: number, z: number): number => {

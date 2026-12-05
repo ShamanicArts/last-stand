@@ -28,8 +28,10 @@ export function simplifiedIndex(simplify: Simplifier, index: Uint32Array, positi
     const scale = Math.max(simplify.getScale(positions, 3), 1e-6);
     const [sloppy] = simplify.simplifySloppy(index, positions, 3, null, target, detail.sloppy / scale);
     // (unless it gave up most of a small/thin piece: a thin one falls into a cell or two of the grid; large dense
-    // meshes such as foliage canopies still keep >= 60 triangles so they aren't rejected back to 100% full detail)
-    if (sloppy.length >= Math.min(target * 0.6, 180)) fewer = sloppy;
+    // meshes such as foliage canopies still keep >= 60 triangles so they aren't rejected back to 100% full detail;
+    // far swarm silhouettes allow a looser floor so disconnected sub-parts like armor plates don't stall at ~70%)
+    const floor = detail.sloppy >= 0.06 ? Math.min(target * 0.4, 36) : Math.min(target * 0.6, 180);
+    if (sloppy.length >= floor) fewer = sloppy;
   }
   return fewer.length <= count * WORTH_UNDER ? fewer.slice() : null;
 }
