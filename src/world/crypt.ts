@@ -1175,9 +1175,16 @@ function buildCandles(scene: Node, spots: [number, number, number][], rng: () =>
     due.flameAcc += dt;
     if (due.flameAcc >= 1 / 30) {
       due.flameAcc %= 1 / 30;
+      const ma = flames.instanceMatrix.array as Float32Array;
       for (let k = 0; k < tips.length; k++) {
         const [x, y, z, ph] = tips[k], f = Math.sin(t * 9 + ph) * 0.5 + Math.sin(t * 17 + ph * 2) * 0.5;
-        setInstance(flames, k, x + f * 0.006, y - 0.005, z, f * 0.12, 0, 0, 0.022, 0.022 * (1 + f * 0.15), 0.022);
+        const rx = f * 0.12, c = Math.cos(rx), sn = Math.sin(rx);
+        const sy = 0.022 * (1 + f * 0.15);
+        const o = k * 16;
+        ma[o] = 0.022; ma[o + 1] = 0;       ma[o + 2] = 0;       ma[o + 3] = 0;
+        ma[o + 4] = 0;     ma[o + 5] = c * sy;  ma[o + 6] = sn * sy; ma[o + 7] = 0;
+        ma[o + 8] = 0;     ma[o + 9] = -sn * 0.022; ma[o + 10] = c * 0.022; ma[o + 11] = 0;
+        ma[o + 12] = x + f * 0.006; ma[o + 13] = y - 0.005; ma[o + 14] = z; ma[o + 15] = 1;
       }
       flames.instanceMatrix.needsUpdate = true;
     }

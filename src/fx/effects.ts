@@ -1,8 +1,8 @@
 // Transient visual effects (shockwaves, decals, telegraphs, lightning, ice).
 // Each effect is { update(dt) -> boolean alive, dispose() }.
 import {
-  AdditiveBlending, Attribute, CanvasTexture, Color, ColorRepresentation, DoubleSide, Euler, Geometry, InstancedMesh,
-  LitMaterial, Mat4, Material, Mesh, Node, Quat, SRGBColorSpace, Texture, UnlitMaterial, Vec3,
+  AdditiveBlending, Attribute, CanvasTexture, Color, ColorRepresentation, DoubleSide, DynamicDrawUsage, Euler, Geometry,
+  InstancedMesh, LitMaterial, Mat4, Material, Mesh, Node, Quat, SRGBColorSpace, Texture, UnlitMaterial, Vec3,
 } from '../engine/api/index.ts';
 import * as shapes from '../engine/api/shapes/index.ts';
 import { initRubble, updateRubble, clearRubble } from './rubble';
@@ -24,6 +24,182 @@ const floor = (pos: Pos): number => Math.max(pos.y ?? 0, groundHeight(pos.x, pos
 const active: Effect[] = [];
 const GEO = {} as Record<'ring' | 'disc' | 'plane' | 'spike' | 'pillar' | 'crystal', Geometry>;
 const TEX = {} as Record<'scorch' | 'frost' | 'soft' | 'band' | 'rune' | 'cracks' | 'front' | 'halo' | 'rim' | 'outside', Texture>;
+
+// --- Instanced additive VFX pools -------------------------------------------
+// Batches transient additive effects (telegraphs, lava pools, shockwaves, ground flashes, glow rings, light pillars,
+// frost/crack/rune decals) into one InstancedMesh per geometry+texture. For AdditiveBlending, opacity multiplies
+// RGB linearly (instanceColor = color * intensity * opacity), turning 75-150 per-frame UnlitMaterial writeBuffer
+// calls and 100+ draw calls into a handful of dense instanced draws with zero material allocations or churn.
+interface PoolHandle { slot: number }
+interface PoolOpts {
+  name: string;
+  geo: () => Geometry;
+  map?: () => Texture;
+  near?: boolean;
+  polygonOffsetFactor?: number;
+  renderOrder?: number;
+  initialCap?: number;
+}
+
+const _poolCol = new Color();
+const TELE_ROOT = new Node();
+
+class AdditivePool {
+  private mesh: InstancedMesh | null = null;
+  private mat: UnlitMaterial | null = null;
+  private cap = 0;
+  private count = 0;
+  private handles: PoolHandle[] = [];
+  private dirty = false;
+
+  constructor(private opts: PoolOpts) {}
+
+  private ensureMesh(): InstancedMesh {
+    if (!this.mesh) {
+      this.cap = this.opts.initialCap ?? 64;
+      const mat = new UnlitMaterial({
+        color: 0xffffff,
+        map: this.opts.map ? this.opts.map() : undefined,
+        transparent: true,
+        opacity: 1,
+        blending: AdditiveBlending,
+        depthWrite: false,
+        side: DoubleSide,
+        toneMapped: true,
+        ...(this.opts.polygonOffsetFactor !== undefined
+          ? { polygonOffset: true, polygonOffsetFactor: this.opts.polygonOffsetFactor }
+          : {}),
+      });
+      if (this.opts.near !== false) nearGlow(mat);
+      this.mat = mat;
+      this.mesh = this.makeMesh(this.cap);
+    }
+    if (this.mesh.parent !== G.scene) G.scene.add(this.mesh);
+    return this.mesh;
+  }
+
+  private makeMesh(cap: number): InstancedMesh {
+    const m = new InstancedMesh(this.opts.geo(), this.mat!, cap);
+    m.name = this.opts.name;
+    m.instanceMatrix.setUsage(DynamicDrawUsage);
+    m.setColorAt(0, _poolCol.setRGB(1, 1, 1));
+    m.instanceColor!.setUsage(DynamicDrawUsage);
+    m.frustumCulled = false;
+    m.raycast = () => undefined;
+    if (this.opts.renderOrder) m.renderOrder = this.opts.renderOrder;
+    m.count = 0;
+    m.visible = false;
+    G.scene.add(m);
+    return m;
+  }
+
+  private grow(): void {
+    const old = this.mesh!;
+    const nextCap = this.cap * 2;
+    const next = this.makeMesh(nextCap);
+    (next.instanceMatrix.array as Float32Array).set(
+      (old.instanceMatrix.array as Float32Array).subarray(0, this.count * 16),
+    );
+    (next.instanceColor!.array as Float32Array).set(
+      (old.instanceColor!.array as Float32Array).subarray(0, this.count * 3),
+    );
+    G.scene.remove(old);
+    old.dispose();
+    this.mesh = next;
+    this.cap = nextCap;
+  }
+
+  alloc(): PoolHandle {
+    this.ensureMesh();
+    if (this.count >= this.cap) this.grow();
+    const h: PoolHandle = { slot: this.count++ };
+    this.handles.push(h);
+    this.dirty = true;
+    return h;
+  }
+
+  set(h: PoolHandle, x: number, y: number, z: number, sx: number, sy: number, sz: number,
+    rotY: number, r: number, g: number, b: number): void {
+    const s = h.slot;
+    if (s < 0) return;
+    const mesh = this.mesh!;
+    const ma = mesh.instanceMatrix.array as Float32Array;
+    const o = s * 16;
+    if (rotY === 0) {
+      ma[o] = sx;  ma[o + 1] = 0;  ma[o + 2] = 0;   ma[o + 3] = 0;
+      ma[o + 4] = 0;  ma[o + 5] = sy; ma[o + 6] = 0;   ma[o + 7] = 0;
+      ma[o + 8] = 0;  ma[o + 9] = 0;  ma[o + 10] = sz; ma[o + 11] = 0;
+    } else {
+      const c = Math.cos(rotY), sn = Math.sin(rotY);
+      ma[o] = c * sx;   ma[o + 1] = 0;  ma[o + 2] = -sn * sx; ma[o + 3] = 0;
+      ma[o + 4] = 0;    ma[o + 5] = sy; ma[o + 6] = 0;        ma[o + 7] = 0;
+      ma[o + 8] = sn * sz; ma[o + 9] = 0; ma[o + 10] = c * sz; ma[o + 11] = 0;
+    }
+    ma[o + 12] = x; ma[o + 13] = y; ma[o + 14] = z; ma[o + 15] = 1;
+    const ca = mesh.instanceColor!.array as Float32Array;
+    const co = s * 3;
+    ca[co] = r; ca[co + 1] = g; ca[co + 2] = b;
+    this.dirty = true;
+  }
+
+  free(h: PoolHandle): void {
+    const s = h.slot;
+    if (s < 0) return;
+    h.slot = -1;
+    const last = this.count - 1;
+    if (s !== last) {
+      const moved = this.handles[last];
+      this.handles[s] = moved;
+      moved.slot = s;
+      const ma = this.mesh!.instanceMatrix.array as Float32Array;
+      ma.copyWithin(s * 16, last * 16, last * 16 + 16);
+      const ca = this.mesh!.instanceColor!.array as Float32Array;
+      ca.copyWithin(s * 3, last * 3, last * 3 + 3);
+    }
+    this.handles.length = last;
+    this.count = last;
+    this.dirty = true;
+    this.flush();
+  }
+
+  flush(): void {
+    if (!this.dirty || !this.mesh) return;
+    this.dirty = false;
+    if (this.count > 0 && this.mesh.parent !== G.scene) G.scene.add(this.mesh);
+    this.mesh.count = this.count;
+    this.mesh.visible = this.count > 0;
+    if (this.count > 0) {
+      this.mesh.instanceMatrix.needsUpdate = true;
+      this.mesh.instanceColor!.needsUpdate = true;
+    }
+  }
+
+  clear(): void {
+    for (let i = 0; i < this.handles.length; i++) this.handles[i].slot = -1;
+    this.handles.length = 0;
+    this.count = 0;
+    this.dirty = false;
+    if (this.mesh) {
+      this.mesh.count = 0;
+      this.mesh.visible = false;
+    }
+  }
+}
+
+const FX_POOLS = {
+  ring: new AdditivePool({ name: 'fx:rings', geo: () => GEO.ring, initialCap: 128 }),
+  disc: new AdditivePool({ name: 'fx:discs', geo: () => GEO.disc, initialCap: 128 }),
+  soft: new AdditivePool({ name: 'fx:soft', geo: () => GEO.plane, map: () => TEX.soft, initialCap: 128 }),
+  band: new AdditivePool({ name: 'fx:band', geo: () => GEO.plane, map: () => TEX.band, initialCap: 64 }),
+  halo: new AdditivePool({ name: 'fx:halo', geo: () => GEO.plane, map: () => TEX.halo, initialCap: 32 }),
+  rim: new AdditivePool({ name: 'fx:rim', geo: () => GEO.plane, map: () => TEX.rim, initialCap: 32 }),
+  pillar: new AdditivePool({ name: 'fx:pillars', geo: () => GEO.pillar, initialCap: 32 }),
+  rune: new AdditivePool({ name: 'fx:runes', geo: () => GEO.plane, map: () => TEX.rune, initialCap: 32 }),
+  crack: new AdditivePool({ name: 'fx:cracks', geo: () => GEO.plane, map: () => TEX.cracks, polygonOffsetFactor: -3, initialCap: 32 }),
+  frost: new AdditivePool({ name: 'fx:frost', geo: () => GEO.plane, map: () => TEX.frost, near: false, polygonOffsetFactor: -2, renderOrder: 1, initialCap: 32 }),
+};
+const ALL_FX_POOLS = Object.values(FX_POOLS);
+function flushFxPools(): void { for (let i = 0; i < ALL_FX_POOLS.length; i++) ALL_FX_POOLS[i].flush(); }
 
 export function initEffects(): void {
   initRubble();
@@ -53,6 +229,7 @@ export function addEffect<E extends Effect>(e: E): E { active.push(e); return e;
  *  update is what sizes and places its meshes, and does nothing else at 0 s. */
 function placed<E extends Effect>(e: E): E {
   e.update(0);
+  flushFxPools();
   return e;
 }
 
@@ -143,17 +320,22 @@ export function edgeRing(pos: Pos, color: ColorRepresentation, intensity = 1.4) 
 
 /** A soft ring of light swelling out from `from` to `to` m and fading (a shockwave's, with no hard edge). */
 export function glowRing(pos: Pos, { color = 0xffffff, intensity = 2, from = 0.3, to = 4, life = 0.5 } = {}) {
-  const { m, mat } = softQuad(pos, TEX.halo, color, intensity, 1, 0.08);
-  const dispose = tracked(m, [mat]);
+  const pool = FX_POOLS.halo;
+  const h = pool.alloc();
+  const x = pos.x, y = floor(pos) + 0.08, z = pos.z;
+  _poolCol.set(color).multiplyScalar(intensity);
+  const cr = _poolCol.r, cg = _poolCol.g, cb = _poolCol.b;
   let t = 0;
   return placed(addEffect({
     update(dt: number) {
       t += dt;
       const k = Math.min(1, t / life);
-      m.scale.setScalar((from + (to - from) * (1 - (1 - k) ** 3)) / HALO_PEAK);
-      mat.opacity = (1 - k) ** 1.6;
+      const s = (from + (to - from) * (1 - (1 - k) ** 3)) / HALO_PEAK;
+      const op = (1 - k) ** 1.6;
+      pool.set(h, x, y, z, s, s, s, 0, cr * op, cg * op, cb * op);
       return k < 1;
-    }, dispose,
+    },
+    dispose() { pool.free(h); },
   }));
 }
 
@@ -161,26 +343,27 @@ export function glowRing(pos: Pos, { color = 0xffffff, intensity = 2, from = 0.3
  *  soft glow filling in from the middle over `duration`, both with no hard edge. Call cancel() to take it away. */
 export function glowTelegraph(pos: Pos, radius: number, duration: number, color: ColorRepresentation): Effect & { cancel(): void } {
   // (its rim wide and falling off inward: a narrow band still read as a drawn line round it)
-  const band = softQuad(pos, TEX.rim, color, 1.25, 0.9, 0.07);
-  const fill = softQuad(pos, TEX.soft, color, 0.9, 0.5, 0.065);
-  band.m.scale.setScalar(radius / RIM_PEAK);
-  const dispose = tracked(band.m, [band.mat, fill.mat]);
-  G.scene.add(fill.m);
+  const rimPool = FX_POOLS.rim, fillPool = FX_POOLS.soft;
+  const bandH = rimPool.alloc(), fillH = fillPool.alloc();
+  const x = pos.x, z = pos.z, baseY = floor(pos);
+  const bandS = radius / RIM_PEAK;
+  _poolCol.set(color);
+  const br = _poolCol.r * 1.25, bg = _poolCol.g * 1.25, bb = _poolCol.b * 1.25;
+  const fr = _poolCol.r * 0.9, fg = _poolCol.g * 0.9, fb = _poolCol.b * 0.9;
   let t = 0, dead = false;
   return placed(addEffect<Effect & { cancel(): void }>({
     cancel() { dead = true; },
     update(dt: number) {
       t += dt;
       const k = Math.min(1, t / duration);
-      fill.m.scale.setScalar(Math.max(0.01, radius * k));
-      band.mat.opacity = 0.7 + 0.25 * Math.sin(t * 7);
-      fill.mat.opacity = 0.25 + 0.35 * k;
+      const fillS = Math.max(0.01, radius * k);
+      const bandOp = 0.7 + 0.25 * Math.sin(t * 7);
+      const fillOp = 0.25 + 0.35 * k;
+      rimPool.set(bandH, x, baseY + 0.07, z, bandS, bandS, bandS, 0, br * bandOp, bg * bandOp, bb * bandOp);
+      fillPool.set(fillH, x, baseY + 0.065, z, fillS, fillS, fillS, 0, fr * fillOp, fg * fillOp, fb * fillOp);
       return !dead && k < 1;
     },
-    dispose() {
-      G.scene.remove(fill.m);
-      dispose();
-    },
+    dispose() { rimPool.free(bandH); fillPool.free(fillH); },
   }));
 }
 
@@ -189,12 +372,18 @@ export function updateEffects(dt: number): void {
   for (let i = active.length - 1; i >= 0; i--) {
     if (!active[i].update(dt)) { active[i].dispose?.(); active.splice(i, 1); }
   }
+  flushFxPools();
 }
 
 /** For a harness (tools/lab): how many effects are going now where they were cast (not one standing, `Effect.standing`). */
 export const effectsGoing = (): number => active.filter((e) => !e.standing).length;
 
-export function clearEffects(): void { for (const e of active) e.dispose?.(); active.length = 0; clearRubble(); }
+export function clearEffects(): void {
+  for (const e of active) e.dispose?.();
+  active.length = 0;
+  for (let i = 0; i < ALL_FX_POOLS.length; i++) ALL_FX_POOLS[i].clear();
+  clearRubble();
+}
 
 function tracked(obj: Node, mats: Material[]): () => void {
   G.scene.add(obj);
@@ -203,21 +392,23 @@ function tracked(obj: Node, mats: Material[]): () => void {
 
 // Expanding ground shockwave ring.
 export function shockwave(pos: Pos, { color = 0xffffff, intensity = 3, from = 0.3, to = 4, life = 0.45, y = floor(pos) + 0.08, thickness = 1 } = {}) {
-  const mat = additive(color, intensity);
-  const m = new Mesh(GEO.ring, mat);
-  m.name = 'shockwave';
-  m.position.set(pos.x, y, pos.z);
-  m.scale.set(from, thickness, from);
-  const dispose = tracked(m, [mat]);
+  const pool = FX_POOLS.ring;
+  const h = pool.alloc();
+  const x = pos.x, z = pos.z;
+  _poolCol.set(color).multiplyScalar(intensity);
+  const cr = _poolCol.r, cg = _poolCol.g, cb = _poolCol.b;
+  pool.set(h, x, y, z, from, thickness, from, 0, cr, cg, cb);
+  pool.flush();
   let t = 0;
   return addEffect({
     update(dt: number) {
       t += dt; const k = Math.min(1, t / life);
       const s = from + (to - from) * (1 - (1 - k) ** 3);
-      m.scale.set(s, 1, s);
-      mat.opacity = (1 - k) ** 1.5;
+      const op = (1 - k) ** 1.5;
+      pool.set(h, x, y, z, s, 1, s, 0, cr * op, cg * op, cb * op);
       return k < 1;
-    }, dispose,
+    },
+    dispose() { pool.free(h); },
   });
 }
 
@@ -230,15 +421,23 @@ export const GROUND_FLASH = tunable('groundFlash', { hollow: 1 });
 
 // Flat glow on the ground (a flash under a blow or a cast).
 export function groundFlash(pos: Pos, { color = 0xffffff, intensity = 2, radius = 3, life = 0.35 } = {}) {
-  const mat = additive(color, intensity);
-  mat.map = GROUND_FLASH.hollow ? TEX.band : TEX.soft;
-  const m = new Mesh(GEO.plane, mat);
-  m.name = 'ground flash';
-  m.position.set(pos.x, floor(pos) + 0.06, pos.z);
-  m.scale.setScalar(radius);
-  const dispose = tracked(m, [mat]);
+  const pool = GROUND_FLASH.hollow ? FX_POOLS.band : FX_POOLS.soft;
+  const h = pool.alloc();
+  const x = pos.x, y = floor(pos) + 0.06, z = pos.z;
+  _poolCol.set(color).multiplyScalar(intensity);
+  const cr = _poolCol.r, cg = _poolCol.g, cb = _poolCol.b;
+  pool.set(h, x, y, z, radius, radius, radius, 0, cr, cg, cb);
+  pool.flush();
   let t = 0;
-  return addEffect({ update(dt: number) { t += dt; mat.opacity = Math.max(0, 1 - t / life); return t < life; }, dispose });
+  return addEffect({
+    update(dt: number) {
+      t += dt;
+      const op = Math.max(0, 1 - t / life);
+      pool.set(h, x, y, z, radius, radius, radius, 0, cr * op, cg * op, cb * op);
+      return t < life;
+    },
+    dispose() { pool.free(h); },
+  });
 }
 
 /**
@@ -282,43 +481,85 @@ export function soundRing(pos: Pos, { color = 0xd8e4ff, intensity = 1.3, speed =
 
 // Ground decal that fades out (scorch / frost).
 export function decal(pos: Pos, { type = 'scorch' as 'scorch' | 'frost', size = 2.5, life = 6, opacity = 1 } = {}) {
+  const y = floor(pos) + 0.03 + Math.random() * 0.01;
+  const rotY = Math.random() * Math.PI * 2;
+  if (type === 'frost') {
+    const pool = FX_POOLS.frost;
+    const h = pool.alloc();
+    const x = pos.x, z = pos.z;
+    const base = 0.8 * opacity;
+    pool.set(h, x, y, z, size, size, size, rotY, base, base, base);
+    pool.flush();
+    let t = 0, lastOp = opacity;
+    return addEffect({
+      update(dt: number) {
+        t += dt;
+        const op = opacity * Math.min(1, (life - t) / 1.5);
+        if (op !== lastOp) {
+          lastOp = op;
+          const c = 0.8 * op;
+          pool.set(h, x, y, z, size, size, size, rotY, c, c, c);
+        }
+        return t < life;
+      },
+      dispose() { pool.free(h); },
+    });
+  }
   const mat = new UnlitMaterial({ map: TEX[type], transparent: true, depthWrite: false, opacity, polygonOffset: true, polygonOffsetFactor: -2 });
-  if (type === 'frost') { mat.blending = AdditiveBlending; mat.color.setScalar(0.8); }
   const m = new Mesh(GEO.plane, mat);
   m.name = `${type} decal`;
-  m.position.set(pos.x, floor(pos) + 0.03 + Math.random() * 0.01, pos.z);
-  m.rotation.y = Math.random() * Math.PI * 2;
+  m.position.set(pos.x, y, pos.z);
+  m.rotation.y = rotY;
   m.scale.setScalar(size);
   m.renderOrder = 1;
   const dispose = tracked(m, [mat]);
   let t = 0;
-  return addEffect({ update(dt: number) { t += dt; mat.opacity = opacity * Math.min(1, (life - t) / 1.5); return t < life; }, dispose });
+  return addEffect({
+    update(dt: number) {
+      t += dt;
+      const nextOp = opacity * Math.min(1, (life - t) / 1.5);
+      if (nextOp !== mat.opacity) mat.opacity = nextOp;
+      return t < life;
+    },
+    dispose,
+  });
 }
 
 // Enemy attack telegraph: outline ring + filling disc. Call cancel() to remove early.
 export function telegraph(pos: Pos, radius: number, duration: number, color: ColorRepresentation = 0xff3020): Effect & { cancel(): void; group: Node } {
-  const ringMat = additive(color, 1.6, 0.9);
-  const fillMat = additive(color, 0.8, 0.35);
-  const ring = new Mesh(GEO.ring, ringMat);
-  const fill = new Mesh(GEO.disc, fillMat);
+  const ringPool = FX_POOLS.ring, discPool = FX_POOLS.disc;
+  const ringH = ringPool.alloc(), discH = discPool.alloc();
+  const x = pos.x, y = floor(pos) + 0.07, z = pos.z;
+  _poolCol.set(color);
+  const rr = _poolCol.r * 1.6, rg = _poolCol.g * 1.6, rb = _poolCol.b * 1.6;
+  const fr = _poolCol.r * 0.8 * 0.35, fg = _poolCol.g * 0.8 * 0.35, fb = _poolCol.b * 0.8 * 0.35;
+  ringPool.set(ringH, x, y, z, radius, 1, radius, 0, rr * 0.9, rg * 0.9, rb * 0.9);
+  discPool.set(discH, x, y, z, 1, 1, 1, 0, fr, fg, fb);
+  ringPool.flush();
+  discPool.flush();
+  // Lightweight anchor node kept off G.scene (under TELE_ROOT) so `lab throws`/`twinsBelt` can inspect
+  // `ring.parent`, `ring.visible`, and `ring.position` with zero scene-graph or engine overhead.
   const g = new Node();
-  g.add(ring, fill);
-  g.position.set(pos.x, floor(pos) + 0.07, pos.z);
-  ring.scale.set(radius, 1, radius);
-  const dispose = tracked(g, [ringMat, fillMat]);
+  g.position.set(x, y, z);
+  TELE_ROOT.add(g);
   let t = 0, dead = false;
   const e = addEffect<Effect & { cancel(): void; group: Node }>({
     cancel() { dead = true; },
-    group: new Node(),
+    group: g,
     update(dt: number) {
       t += dt; const k = Math.min(1, t / duration);
-      fill.scale.set(radius * k, 1, radius * k);
       // a slow pulse: a large ring flashing 3+ times a second is a photosensitivity hazard
-      ringMat.opacity = 0.75 + 0.25 * Math.sin(t * 9);
+      const op = 0.75 + 0.25 * Math.sin(t * 9);
+      ringPool.set(ringH, x, y, z, radius, 1, radius, 0, rr * op, rg * op, rb * op);
+      discPool.set(discH, x, y, z, radius * k, 1, radius * k, 0, fr, fg, fb);
       return !dead && k < 1;
-    }, dispose,
+    },
+    dispose() {
+      TELE_ROOT.remove(g);
+      ringPool.free(ringH);
+      discPool.free(discH);
+    },
   });
-  e.group = g;
   return e;
 }
 
@@ -329,50 +570,50 @@ export function telegraph(pos: Pos, radius: number, duration: number, color: Col
  */
 export function driftGlow(at: (t: number, out: Vec3) => boolean, radius: number, life: number,
   { color = 0x8adf40, intensity = 0.9 } = {}): Effect {
-  const mat = additive(color, intensity);
-  mat.map = TEX.soft;
-  const m = new Mesh(GEO.plane, mat);
-  m.name = 'drifting glow';
-  const dispose = tracked(m, [mat]);
+  const pool = FX_POOLS.soft;
+  const h = pool.alloc();
+  _poolCol.set(color).multiplyScalar(intensity);
+  const cr = _poolCol.r, cg = _poolCol.g, cb = _poolCol.b;
   const pos = new Vec3();
   let t = 0;
   return placed(addEffect({
     update(dt: number) {
       t += dt;
       if (!at(t, pos)) return false;
-      m.position.set(pos.x, floor(pos) + 0.055, pos.z);
-      m.scale.setScalar(radius * (0.9 + 0.1 * Math.sin(t * 2.1)) * Math.min(1, 0.4 + t * 1.2));
-      mat.opacity = Math.min(1, t * 2, Math.max(0, life - t)) * (0.75 + 0.25 * Math.sin(t * 1.7));
+      const s = radius * (0.9 + 0.1 * Math.sin(t * 2.1)) * Math.min(1, 0.4 + t * 1.2);
+      const op = Math.min(1, t * 2, Math.max(0, life - t)) * (0.75 + 0.25 * Math.sin(t * 1.7));
+      pool.set(h, pos.x, floor(pos) + 0.055, pos.z, s, s, s, 0, cr * op, cg * op, cb * op);
       return t < life;
-    }, dispose,
+    },
+    dispose() { pool.free(h); },
   }));
 }
 
 // A pool of lava left where a chunk landed (the Cinder Brute's, entities/throws.ts): a glowing disc over a scorch,
 // swelling in, churning slowly (well under a beat a second) and cooling out over its last second.
 export function lavaPool(pos: Pos, radius: number, life: number, color: ColorRepresentation = 0xff5a14): Effect {
-  const glowMat = additive(color, 1.6);
-  glowMat.map = TEX.soft;
-  const coreMat = additive(0xffc060, 1.1);
-  coreMat.map = TEX.soft;
-  const glow = new Mesh(GEO.plane, glowMat), core = new Mesh(GEO.plane, coreMat);
-  const g = new Node();
-  g.add(glow, core);
-  g.position.set(pos.x, floor(pos) + 0.05, pos.z);
-  core.position.y = 0.01;
+  const pool = FX_POOLS.soft;
+  const glowH = pool.alloc(), coreH = pool.alloc();
+  const x = pos.x, z = pos.z, baseY = floor(pos);
+  _poolCol.set(color).multiplyScalar(1.6);
+  const gr = _poolCol.r, gg = _poolCol.g, gb = _poolCol.b;
+  _poolCol.set(0xffc060).multiplyScalar(1.1);
+  const cr = _poolCol.r, cg = _poolCol.g, cb = _poolCol.b;
   decal(pos, { size: radius * 1.5, life: life + 4 });
-  const dispose = tracked(g, [glowMat, coreMat]);
   let t = 0;
   return placed(addEffect({
     update(dt: number) {
       t += dt;
       const swell = Math.min(1, t / 0.25), cool = Math.min(1, Math.max(0, life - t));
-      glow.scale.setScalar(radius * (0.6 + 0.4 * swell));
-      core.scale.setScalar(radius * 0.6 * (0.9 + 0.1 * Math.sin(t * 4)));
-      glowMat.opacity = cool * (0.85 + 0.15 * Math.sin(t * 3.1));
-      coreMat.opacity = cool * cool * 0.8;
+      const gs = radius * (0.6 + 0.4 * swell);
+      const cs = radius * 0.6 * (0.9 + 0.1 * Math.sin(t * 4));
+      const gOp = cool * (0.85 + 0.15 * Math.sin(t * 3.1));
+      const cOp = cool * cool * 0.8;
+      pool.set(glowH, x, baseY + 0.05, z, gs, gs, gs, 0, gr * gOp, gg * gOp, gb * gOp);
+      pool.set(coreH, x, baseY + 0.06, z, cs, cs, cs, 0, cr * cOp, cg * cOp, cb * cOp);
       return t < life;
-    }, dispose,
+    },
+    dispose() { pool.free(glowH); pool.free(coreH); },
   }));
 }
 
@@ -473,7 +714,8 @@ export function fireLine(x0: number, z0: number, x1: number, z1: number, reach: 
       }
       glowMat.opacity = dying * 0.9;
       coreMat.opacity = dying * dying * 0.85;
-      scorchMat.opacity = Math.min(1, (life + 3 - t) / 3);
+      const nextScorchOp = Math.min(1, (life + 3 - t) / 3);
+      if (nextScorchOp !== scorchMat.opacity) scorchMat.opacity = nextScorchOp;
       flame += dt;
       smoke += dt;
       if (dying > 0.15 && flame > 0.05) {
@@ -558,22 +800,26 @@ export function iceSpikes(center: Pos, radius: number, count = 28, inner = 0,
   }
   const m4 = new Mat4(), q = new Quat(), e = new Euler(), s = new Vec3(), p = new Vec3();
   G.scene.add(inst);
-  let t = 0;
+  let t = 0, settled = false;
   return placed(addEffect({
     update(dt: number) {
       t += dt;
-      for (let i = 0; i < count; i++) {
-        const d = data[i];
-        const lt = t - d.delay;
-        let k = lt <= 0 ? 0 : Math.min(1, lt / 0.12);
-        if (t > life - 0.5) k *= Math.max(0, (life - t) / 0.5);
-        e.set(d.tilt, d.rot, d.tilt2); q.setFromEuler(e);
-        s.set(d.s * (0.6 + 0.4 * k), d.s * k * height + 0.001, d.s * (0.6 + 0.4 * k));
-        p.set(d.x, groundHeight(d.x, d.z) - 0.1, d.z);
-        m4.compose(p, q, s);
-        inst.setMatrixAt(i, m4);
+      const still = t > 0.38 && t < life - 0.5;
+      if (!still || !settled) {
+        settled = still;
+        for (let i = 0; i < count; i++) {
+          const d = data[i];
+          const lt = t - d.delay;
+          let k = lt <= 0 ? 0 : Math.min(1, lt / 0.12);
+          if (t > life - 0.5) k *= Math.max(0, (life - t) / 0.5);
+          e.set(d.tilt, d.rot, d.tilt2); q.setFromEuler(e);
+          s.set(d.s * (0.6 + 0.4 * k), d.s * k * height + 0.001, d.s * (0.6 + 0.4 * k));
+          p.set(d.x, groundHeight(d.x, d.z) - 0.1, d.z);
+          m4.compose(p, q, s);
+          inst.setMatrixAt(i, m4);
+        }
+        inst.instanceMatrix.needsUpdate = true;
       }
-      inst.instanceMatrix.needsUpdate = true;
       return t < life;
     },
     dispose() { G.scene.remove(inst); mat.dispose(); inst.dispose(); },
@@ -610,22 +856,26 @@ function crackTexture(): CanvasTexture {
 
 /** Small rotating rune glyph marking a target spot. Returns an effect with cancel(). */
 export function glyphMarker(pos: Pos, { radius = 1.2, color = 0xffffff, intensity = 1.2, life = 0.5 } = {}) {
-  const mat = nearGlow(new UnlitMaterial({ map: TEX.rune, color: new Color(color).multiplyScalar(intensity), transparent: true, blending: AdditiveBlending, depthWrite: false, opacity: 0 }));
-  const m = new Mesh(GEO.plane, mat);
-  m.name = 'glyph marker';
-  m.position.set(pos.x, floor(pos) + 0.05, pos.z);
-  const dispose = tracked(m, [mat]);
-  let t = 0, dead = false;
+  const pool = FX_POOLS.rune;
+  const h = pool.alloc();
+  const x = pos.x, y = floor(pos) + 0.05, z = pos.z;
+  _poolCol.set(color).multiplyScalar(intensity);
+  const cr = _poolCol.r, cg = _poolCol.g, cb = _poolCol.b;
+  pool.set(h, x, y, z, radius * 1.3, radius * 1.3, radius * 1.3, 0, 0, 0, 0);
+  pool.flush();
+  let t = 0, rot = 0, dead = false;
   const e = addEffect({
     cancel() { dead = true; },
     update(dt: number) {
       t += dt;
+      rot += dt * 2.5;
       const k = Math.min(1, t / life);
-      m.scale.setScalar(radius * (1.3 - 0.3 * k));
-      m.rotation.y += dt * 2.5;
-      mat.opacity = Math.min(1, t * 6) * (0.75 + 0.25 * Math.sin(t * 9));
+      const s = radius * (1.3 - 0.3 * k);
+      const op = Math.min(1, t * 6) * (0.75 + 0.25 * Math.sin(t * 9));
+      pool.set(h, x, y, z, s, s, s, rot, cr * op, cg * op, cb * op);
       return !dead && t < life + 0.1;
-    }, dispose,
+    },
+    dispose() { pool.free(h); },
   });
   return e;
 }
@@ -636,47 +886,48 @@ const PILLAR_RISE = 0.06;
 /** Brief vertical beam of light (impact from above). `sink`: the share of its height it loses as it fades (0: its
  *  top stays where it was, for pillars that come one after another, each lit till the next's comes). */
 export function lightPillar(pos: Pos, { color = 0xffffff, intensity = 3, radius = 0.6, height = 9, life = 0.45, sink = 0.4 } = {}) {
-  const mat = additive(color, intensity);
-  mat.side = DoubleSide;
-  const m = new Mesh(GEO.pillar, mat);
-  m.name = 'light pillar';
-  m.position.set(pos.x, floor(pos), pos.z);
-  const dispose = tracked(m, [mat]);
+  const pool = FX_POOLS.pillar;
+  const h = pool.alloc();
+  const x = pos.x, y = floor(pos), z = pos.z;
+  _poolCol.set(color).multiplyScalar(intensity);
+  const cr = _poolCol.r, cg = _poolCol.g, cb = _poolCol.b;
   let t = 0;
   return placed(addEffect({
     update(dt: number) {
       t += dt;
       const k = t / life;
       const w = radius * (1 - k) ** 0.5;
-      m.scale.set(w, height * (1 - sink * k), w);
       // (risen over its first frames: shown whole at once, every 0.14 s a Starfall's crystals land, the over-the-
       // shoulder view flashed 3 times a second, `lab cast starfall`)
-      mat.opacity = Math.min(1, t / PILLAR_RISE) * (1 - k) ** 2;
+      const op = Math.min(1, t / PILLAR_RISE) * (1 - k) ** 2;
+      pool.set(h, x, y, z, w, height * (1 - sink * k), w, 0, cr * op, cg * op, cb * op);
       return k < 1;
-    }, dispose,
+    },
+    dispose() { pool.free(h); },
   }));
 }
 
 /** Glowing cracks in the floor that cool down and fade. */
 export function crackDecal(pos: Pos, { size = 3, color = 0xffffff, intensity = 2.5, life = 3 } = {}) {
-  const mat = nearGlow(new UnlitMaterial({ map: TEX.cracks, color: new Color(color).multiplyScalar(intensity), transparent: true,
-    blending: AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 }));
-  const m = new Mesh(GEO.plane, mat);
-  m.name = 'crack decal';
-  m.position.set(pos.x, floor(pos) + 0.04, pos.z);
-  m.rotation.y = Math.random() * Math.PI * 2;
-  m.scale.setScalar(size);
-  const dispose = tracked(m, [mat]);
+  const pool = FX_POOLS.crack;
+  const h = pool.alloc();
+  const x = pos.x, y = floor(pos) + 0.04, z = pos.z;
+  const rotY = Math.random() * Math.PI * 2;
+  _poolCol.set(color).multiplyScalar(intensity);
+  const cr = _poolCol.r, cg = _poolCol.g, cb = _poolCol.b;
+  pool.set(h, x, y, z, size, size, size, rotY, cr, cg, cb);
+  pool.flush();
   let t = 0;
-  const base = mat.color.clone();
   return addEffect({
     update(dt: number) {
       t += dt;
       const k = t / life;
       // flash hot, then cool to a dim ember glow
-      mat.color.copy(base).multiplyScalar(Math.max(0, 1.6 * Math.exp(-t * 3) + 0.35 * (1 - k)));
+      const m = Math.max(0, 1.6 * Math.exp(-t * 3) + 0.35 * (1 - k));
+      pool.set(h, x, y, z, size, size, size, rotY, cr * m, cg * m, cb * m);
       return k < 1;
-    }, dispose,
+    },
+    dispose() { pool.free(h); },
   });
 }
 
@@ -696,22 +947,26 @@ export function crystalBurst(center: Pos, { count = 8, radius = 1.6, color = 0x5
   }
   const m4 = new Mat4(), q = new Quat(), e = new Euler(), s = new Vec3(), p = new Vec3();
   G.scene.add(inst);
-  let t = 0, shattered = false;
+  let t = 0, shattered = false, grown = false;
   return placed(addEffect({
     update(dt: number) {
       t += dt;
-      for (let i = 0; i < count; i++) {
-        const d = data[i];
-        const lt = t - d.delay;
-        const grow = lt <= 0 ? 0 : 1 - (1 - Math.min(1, lt / 0.09)) ** 3;
-        // axis tilted away from the centre: rotate around the tangent
-        e.set(Math.sin(d.a) * d.tilt, d.spin, -Math.cos(d.a) * d.tilt, 'YXZ'); q.setFromEuler(e);
-        s.set(d.s, d.s * grow + 0.001, d.s);
-        p.set(d.x, Math.max(center.y ?? 0, groundHeight(d.x, d.z)) - 0.15, d.z);
-        inst.setMatrixAt(i, m4.compose(p, q, s));
+      if (!grown) {
+        for (let i = 0; i < count; i++) {
+          const d = data[i];
+          const lt = t - d.delay;
+          const grow = lt <= 0 ? 0 : 1 - (1 - Math.min(1, lt / 0.09)) ** 3;
+          // axis tilted away from the centre: rotate around the tangent
+          e.set(Math.sin(d.a) * d.tilt, d.spin, -Math.cos(d.a) * d.tilt, 'YXZ'); q.setFromEuler(e);
+          s.set(d.s, d.s * grow + 0.001, d.s);
+          p.set(d.x, Math.max(center.y ?? 0, groundHeight(d.x, d.z)) - 0.15, d.z);
+          inst.setMatrixAt(i, m4.compose(p, q, s));
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        if (t >= 0.18) grown = true;
       }
-      inst.instanceMatrix.needsUpdate = true;
-      mat.emissiveIntensity = 2.2 + Math.max(0, 1 - t * 3) * 4;
+      const nextEm = 2.2 + Math.max(0, 1 - t * 3) * 4;
+      if (nextEm !== mat.emissiveIntensity) mat.emissiveIntensity = nextEm;
       if (!shattered && t > life) {
         shattered = true;
         if (onShatter) for (const d of data) onShatter(new Vec3(d.x, 0.5 * d.s, d.z));
