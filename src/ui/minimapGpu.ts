@@ -171,6 +171,9 @@ export class MinimapGpu {
   private enemyUsed = 0;
   private swarmDotGen = 0;
   private swarmDotShown = false;
+  private readonly prevDotSeen = new Uint32Array(dotSeen.length);
+  private prevDotSide = -1;
+  private prevDotCount = -1;
   private lastEnemyAt = -1;
   private lastEnemyInRun = false;
   private lastEnemyYaw = Number.NaN;
@@ -300,7 +303,9 @@ export class MinimapGpu {
       const normMaxR2 = (half - normR) * (half - normR);
       dotSeen.fill(0);
       let dotCount = 0;
-      for (const e of G.enemies) {
+      const enemies = G.enemies;
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
         if (!e.alive || e.ally) continue;
         const mx = e.pos.x * S;
         const mz = e.pos.z * S;
@@ -330,27 +335,40 @@ export class MinimapGpu {
       }
       if (dotCount > 0) {
         if (!this.swarmDotShown) { this.swarmDots.show(true); this.swarmDotShown = true; }
-        const count = dotCount;
-        const radius = normR;
-        const tau = Math.PI * 2;
-        this.swarmDots.picture(`mm-sw|${++this.swarmDotGen}`, side, side, (c) => {
-          c.fillStyle = '#ff3a30';
-          c.beginPath();
-          for (let i = 0; i < count; i++) {
-            const x = swarmDotXY[i * 2];
-            const y = swarmDotXY[i * 2 + 1];
-            c.moveTo(x + radius, y);
-            c.arc(x, y, radius, 0, tau);
+        let dirty = side !== this.prevDotSide || dotCount !== this.prevDotCount;
+        if (!dirty) {
+          for (let w = 0; w < dotSeen.length; w++) {
+            if (dotSeen[w] !== this.prevDotSeen[w]) { dirty = true; break; }
           }
-          c.fill();
-        });
+        }
+        if (dirty) {
+          this.prevDotSeen.set(dotSeen);
+          this.prevDotSide = side;
+          this.prevDotCount = dotCount;
+          const count = dotCount;
+          const radius = normR;
+          const tau = Math.PI * 2;
+          this.swarmDots.picture(`mm-sw|${++this.swarmDotGen}`, side, side, (c) => {
+            c.fillStyle = '#ff3a30';
+            c.beginPath();
+            for (let i = 0; i < count; i++) {
+              const x = swarmDotXY[i * 2];
+              const y = swarmDotXY[i * 2 + 1];
+              c.moveTo(x + radius, y);
+              c.arc(x, y, radius, 0, tau);
+            }
+            c.fill();
+          });
+        }
       } else if (this.swarmDotShown) {
         this.swarmDots.show(false);
         this.swarmDotShown = false;
+        this.prevDotCount = 0;
       }
     } else if (this.swarmDotShown) {
       this.swarmDots.show(false);
       this.swarmDotShown = false;
+      this.prevDotCount = 0;
     }
     for (let i = used; i < this.enemyUsed; i++) this.enemyPool[i].panel.show(false);
     this.enemyUsed = used;

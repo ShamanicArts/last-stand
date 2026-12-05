@@ -5,7 +5,7 @@ import { BIOMES } from '../data/biomes';
 import type { Frustum } from '../engine/api/index.ts';
 import { simulates } from '../net/role';
 import { G } from '../state';
-import { state as propState, TRAMPLES_FROM } from '../world/destructible';
+import { state as propState, TRAMPLES_FROM, trampleProps } from '../world/destructible';
 import { trackFoeGridStep } from '../world/foeGrid';
 import { GROUND_EDGES, GROUND_LEVELS, reliefNow, reliefStamp } from '../world/ground';
 import { flowFieldForWasm } from '../world/navigation';
@@ -29,6 +29,7 @@ export const SC_FLAG_PARTICIPATE_SEP = 1 << 13;
 export const SC_OUT_IN_VIEW = 1 << 0;
 export const SC_OUT_FEATURED = 1 << 1;
 export const SC_OUT_PACKED = 1 << 2;
+export const SC_OUT_HIT_PROP = 1 << 3;
 
 const OBS_BROKEN = 1 << 0;
 const OBS_PROP = 1 << 1;
@@ -282,6 +283,7 @@ function allocSlotFor(e: Enemy): number {
   v.phase[slot] = e.phase;
   v.turnRate[slot] = e.def.turn || -9;
   v.frozenAt[slot] = G.time;
+  e.swarmFxClean = true;
   return slot;
 }
 
@@ -360,7 +362,10 @@ function syncArenaToCore(): void {
 
 export interface SwarmCoreStepResult {
   featuredIds: Uint32Array;
+  postList: readonly Enemy[];
 }
+
+const corePostList: Enemy[] = [];
 
 /**
  * Fused Phase 3 WASM step:
@@ -370,7 +375,7 @@ export interface SwarmCoreStepResult {
  */
 export function stepAndPackSwarmCore(
   list: readonly Enemy[],
-  integrateSet: ReadonlySet<Enemy>,
+  integStamp: number,
   dt: number,
   frustum: Frustum,
   focusX: number,
@@ -402,7 +407,7 @@ export function stepAndPackSwarmCore(
     const alive = e.alive;
     const dead = e.deadT >= 0;
     const sepEligible = alive && e.spawning <= 0 && !e.tossed && !e.buried && !e.standIn && !e.carried;
-    const integ = sepEligible && integrateSet.has(e) && !e.net;
+    const integ = sepEligible && e.swarmIntegStamp === integStamp && !e.net;
 
     // Fast path for distant flow-steered swarming foes: zero des/yaw/fx/action writes!
     if (integ && e.swarmFastPath) {
@@ -416,18 +421,21 @@ export function stepAndPackSwarmCore(
         v.posX[slot] = e.pos.x;
         v.posZ[slot] = e.pos.z;
       }
-      let f = SC_FLAG_MOVES | SC_FLAG_INTEGRATE | SC_FLAG_FLOW_STEER | SC_FLAG_PARTICIPATE_SEP | SC_FLAG_DAMP_GROUND_Y;
-      let flags = f
+      const f = SC_FLAG_MOVES | SC_FLAG_INTEGRATE | SC_FLAG_FLOW_STEER | SC_FLAG_PARTICIPATE_SEP | SC_FLAG_DAMP_GROUND_Y;
+      const flags = f
         | (e.radius >= TRAMPLES_FROM ? SC_FLAG_TRAMPLES : 0)
         | (e.pooled && !e.boss && !e.guard ? SC_FLAG_ELIGIBLE_FEATURED : 0)
         | (e.pooled && !e.hasRig && !e.corpse && e.spawning <= 0 && !e.tossed ? SC_FLAG_PACK_SWARM : 0);
       v.flags[slot] = flags;
-      v.fxDissolve[slot] = 0;
-      v.fxFrozen[slot] = 0;
-      v.fxChar[slot] = 0;
-      v.hitT[slot] = 0;
-      v.actionKind[slot] = 0;
-      v.attackT[slot] = -1;
+      if (!e.swarmFxClean) {
+        v.fxDissolve[slot] = 0;
+        v.fxFrozen[slot] = 0;
+        v.fxChar[slot] = 0;
+        v.hitT[slot] = 0;
+        v.actionKind[slot] = 0;
+        v.attackT[slot] = -1;
+        e.swarmFxClean = true;
+      }
       continue;
     }
 
@@ -472,6 +480,7 @@ export function stepAndPackSwarmCore(
     if (canPack) {
       f |= SC_FLAG_PACK_SWARM;
       e.writeSwarmFxToSlot(v.fxDissolve, v.fxFrozen, v.fxChar, v.hitT, v.actionKind, v.attackT, slot);
+      e.swarmFxClean = false;
     }
     v.flags[slot] = f;
   }
@@ -528,7 +537,8 @@ export function stepAndPackSwarmCore(
   // Re-fetch views in case WASM linear memory grew while growing a kind's instance buffer.
   const out = getViews();
   const len = core.len();
-  for (let s = 0; s < len; s++) {
+  corePostList.length = 0;
+  for (let s = len - 1; s >= 0; s--) {
     const e = slotToEnemy[s];
     if (!e) continue;
     const f = out.flags[s];
@@ -549,11 +559,20 @@ export function stepAndPackSwarmCore(
     if ((f & SC_FLAG_DAMP_GROUND_Y) !== 0) {
       e.syncSwarmYFromWasm(out.swarmY[s]);
     }
+    if (e.swarmIntegStamp === integStamp) {
+      // Inline the fast-path post-step so healthy distant packed/culled foes skip updatePostWasm entirely.
+      if (e.swarmFastPath && !e.hero && e.life === e.maxLife && ((of & SC_OUT_PACKED) !== 0 || (of & SC_OUT_IN_VIEW) === 0)) {
+        e.markInSwarm();
+        if ((of & SC_OUT_HIT_PROP) !== 0) trampleProps(e.pos.x, e.pos.z, e.radius);
+      } else {
+        corePostList.push(e);
+      }
+    }
   }
 
   if (maxDrift > 0) trackFoeGridStep(0, 0, maxDrift, 0, list);
 
   const fCount = core.featured_count();
   const featuredIds = new Uint32Array(memory.buffer, core.ptr_featured_ids(), fCount);
-  return { featuredIds };
+  return { featuredIds, postList: corePostList };
 }

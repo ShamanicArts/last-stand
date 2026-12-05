@@ -1239,8 +1239,9 @@ export function render(): void {
   // (the labels and panels' texts painted this frame, sent to the atlas in a copy a run)
   sendPainted();
   framePart('render: the texts sent');
-  // (a paused solo game's frame that changed in nothing is left as drawn: core/stillFrame.ts)
-  const drawn = apart || frameShot.take ? 'whole' : frameStill(frameKey(pixels, graded), G.paused);
+  // (a paused solo game's frame that changed in nothing is left as drawn: core/stillFrame.ts;
+  // skip expensive JSON.stringify(graded) + matrix joins on unpaused frames where frameStill always draws whole)
+  const drawn = apart || frameShot.take ? 'whole' : frameStill(G.paused ? frameKey(pixels, graded) : '', G.paused);
   if (drawn === 'kept') {
     framePart('render: kept as drawn');
     RUST.renderMs = perfClock.now() - renderBegan;

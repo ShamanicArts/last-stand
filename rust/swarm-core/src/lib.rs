@@ -19,6 +19,7 @@ const FLAG_PARTICIPATE_SEP: u32 = 1 << 13;
 const OUT_IN_VIEW: u8 = 1 << 0;
 const OUT_FEATURED: u8 = 1 << 1;
 const OUT_PACKED: u8 = 1 << 2;
+const OUT_HIT_PROP: u8 = 1 << 3;
 
 // Obstacle flags
 const OBS_BROKEN: u32 = 1 << 0;
@@ -180,8 +181,8 @@ pub struct SwarmCore {
     orig_pos_x: Vec<f32>,
     orig_pos_z: Vec<f32>,
 
-    // Featured live rig selection (top-K with 0.72 d^2 hysteresis)
-    prev_featured: Vec<u32>,
+    // Featured live rig selection (top-K with 0.72 d^2 hysteresis; O(1) slot mask kept across swap-remove)
+    prev_featured_mask: Vec<u8>,
     featured_ids: Vec<u32>,
     featured_slots: Vec<u32>,
     featured_d2: Vec<f32>,
@@ -293,7 +294,7 @@ impl SwarmCore {
             sep_moved: Vec::new(),
             orig_pos_x: Vec::new(),
             orig_pos_z: Vec::new(),
-            prev_featured: Vec::with_capacity(64),
+            prev_featured_mask: Vec::new(),
             featured_ids: Vec::with_capacity(64),
             featured_slots: Vec::with_capacity(64),
             featured_d2: Vec::with_capacity(64),
@@ -360,6 +361,7 @@ impl SwarmCore {
         self.sep_moved.resize(next, 0);
         self.orig_pos_x.resize(next, 0.0);
         self.orig_pos_z.resize(next, 0.0);
+        self.prev_featured_mask.resize(next, 0);
         next as u32
     }
 
@@ -377,6 +379,7 @@ impl SwarmCore {
         self.fx_frozen[slot] = 0.0;
         self.fx_char[slot] = 0.0;
         self.hit_t[slot] = 0.0;
+        self.prev_featured_mask[slot] = 0;
         slot as u32
     }
 
@@ -424,12 +427,13 @@ impl SwarmCore {
         self.attack_t[s] = self.attack_t[last];
         self.frozen_at[s] = self.frozen_at[last];
         self.out_flags[s] = self.out_flags[last];
+        self.prev_featured_mask[s] = self.prev_featured_mask[last];
         moved_id
     }
 
     pub fn clear(&mut self) {
         self.count = 0;
-        self.prev_featured.clear();
+        self.prev_featured_mask.fill(0);
         self.featured_ids.clear();
         for k in &mut self.kinds {
             k.mid_count = 0;
@@ -755,7 +759,8 @@ impl SwarmCore {
         tramples: bool,
         wall_radius: f32,
         wall_sides: u32,
-    ) {
+    ) -> bool {
+        let mut hit_prop = false;
         if !self.obs_indices.is_empty() {
             let cx = ((*x + OBS_GRID_HALF) * OBS_GRID_INV_CELL)
                 .floor()
@@ -772,14 +777,15 @@ impl SwarmCore {
                 if (of & OBS_BROKEN) != 0 {
                     continue;
                 }
-                if tramples && (of & OBS_PROP) != 0 {
-                    continue;
-                }
                 let min_d = r + self.obs_r[oi];
                 let dx = *x - self.obs_x[oi];
                 let dz = *z - self.obs_z[oi];
                 let d2 = dx * dx + dz * dz;
                 if d2 < min_d * min_d {
+                    if tramples && (of & OBS_PROP) != 0 {
+                        hit_prop = true;
+                        continue;
+                    }
                     let d = d2.sqrt().max(1e-4);
                     let push = (min_d - d) / d;
                     *x += dx * push;
@@ -823,6 +829,7 @@ impl SwarmCore {
                 *z += over;
             }
         }
+        hit_prop
     }
 
     #[inline]
@@ -835,11 +842,6 @@ impl SwarmCore {
             }
         }
         true
-    }
-
-    #[inline]
-    fn is_prev_featured(&self, id: u32) -> bool {
-        self.prev_featured.contains(&id)
     }
 
     /// Fused per-frame swarm step:
@@ -943,7 +945,9 @@ impl SwarmCore {
 
             let r = self.radius[i];
             let tramples = (f & FLAG_TRAMPLES) != 0;
-            self.resolve_obstacles_and_wall(&mut px, &mut pz, r, tramples, wall_radius, wall_sides);
+            if self.resolve_obstacles_and_wall(&mut px, &mut pz, r, tramples, wall_radius, wall_sides) {
+                self.out_flags[i] |= OUT_HIT_PROP;
+            }
 
             self.pos_x[i] = px;
             self.pos_z[i] = pz;
@@ -1104,27 +1108,15 @@ impl SwarmCore {
                 let mut pz = self.pos_z[s];
                 let r = self.radius[s];
                 let tramples = (f & FLAG_TRAMPLES) != 0;
-                self.resolve_obstacles_and_wall(&mut px, &mut pz, r, tramples, wall_radius, wall_sides);
+                if self.resolve_obstacles_and_wall(&mut px, &mut pz, r, tramples, wall_radius, wall_sides) {
+                    self.out_flags[s] |= OUT_HIT_PROP;
+                }
                 self.pos_x[s] = px;
                 self.pos_z[s] = pz;
             }
         }
 
-        // Measure total per-tick displacement including Pass 2 separation and wall/obstacle pushes.
-        for i in 0..n {
-            let f = self.flags[i];
-            if (f & (FLAG_INTEGRATE | FLAG_PARTICIPATE_SEP)) == 0 {
-                continue;
-            }
-            let dx = (self.pos_x[i] - self.orig_pos_x[i]).abs();
-            let dz = (self.pos_z[i] - self.orig_pos_z[i]).abs();
-            if dx > max_drift { max_drift = dx; }
-            if dz > max_drift { max_drift = dz; }
-        }
-
-        // --- Pass 3: Ground Y Damp + 6-Plane Frustum Cull + Top-K Featured Live Selection ---
-        self.prev_featured.clear();
-        self.prev_featured.extend_from_slice(&self.featured_ids);
+        // --- Pass 3: Max Drift + Ground Y Damp + 6-Plane Frustum Cull + Top-K Featured Live Selection ---
         self.featured_ids.clear();
         self.featured_slots.clear();
         self.featured_d2.clear();
@@ -1136,6 +1128,12 @@ impl SwarmCore {
             let f = self.flags[i];
             let px = self.pos_x[i];
             let pz = self.pos_z[i];
+            if (f & (FLAG_INTEGRATE | FLAG_PARTICIPATE_SEP)) != 0 {
+                let ddx = (px - self.orig_pos_x[i]).abs();
+                let ddz = (pz - self.orig_pos_z[i]).abs();
+                if ddx > max_drift { max_drift = ddx; }
+                if ddz > max_drift { max_drift = ddz; }
+            }
             let mut py = self.swarm_y[i];
 
             if (f & FLAG_DAMP_GROUND_Y) != 0 {
@@ -1155,7 +1153,7 @@ impl SwarmCore {
                 let dx = px - focus_x;
                 let dz = pz - focus_z;
                 let raw_d2 = dx * dx + dz * dz;
-                let d2 = if self.is_prev_featured(id) { raw_d2 * 0.72 } else { raw_d2 };
+                let d2 = if self.prev_featured_mask[i] != 0 { raw_d2 * 0.72 } else { raw_d2 };
                 let cur_len = self.featured_ids.len();
                 if cur_len < cap_live {
                     self.featured_ids.push(id);
@@ -1180,13 +1178,20 @@ impl SwarmCore {
             }
         }
 
+        self.prev_featured_mask[..n].fill(0);
         for &slot in &self.featured_slots {
-            self.out_flags[slot as usize] |= OUT_FEATURED;
+            let s = slot as usize;
+            self.out_flags[s] |= OUT_FEATURED;
+            self.prev_featured_mask[s] = 1;
         }
 
         // --- Pass 4: Direct Zero-Copy 16-Float GPU Instance Buffer Packing ---
         // Note: counts were reset at frame start (`kind_reset_counts`), preserving rising/dying instances pushed
         // earlier in `updatePreWasm` before `step_and_pack` runs.
+        let far_start_sq = far_start * far_start;
+        let far_end_sq = far_end * far_end;
+        let inv_far_span = 1.0 / (far_end - far_start).max(0.01);
+        let has_relief = self.relief_n > 0;
         for i in 0..n {
             let of = self.out_flags[i];
             if (of & OUT_IN_VIEW) == 0 || (of & OUT_FEATURED) != 0 {
@@ -1246,7 +1251,7 @@ impl SwarmCore {
                 }
             };
 
-            let (slope_x, slope_z) = self.ground_slope(px, pz);
+            let (slope_x, slope_z) = if has_relief { self.ground_slope(px, pz) } else { (0.0, 0.0) };
             let inst = [
                 px,
                 py,
@@ -1272,10 +1277,10 @@ impl SwarmCore {
             let kind = &mut self.kinds[kid];
             let mut use_far = false;
             if kind.far_enabled {
-                if d2 >= far_end * far_end {
+                if d2 >= far_end_sq {
                     use_far = true;
-                } else if d2 > far_start * far_start {
-                    let t = ((d2.sqrt() - far_start) / (far_end - far_start).max(0.01)).clamp(0.0, 1.0);
+                } else if d2 > far_start_sq {
+                    let t = ((d2.sqrt() - far_start) * inv_far_span).clamp(0.0, 1.0);
                     let smooth = t * t * (3.0 - 2.0 * t);
                     let h = ((self.enemy_id[i].wrapping_mul(2654435761) >> 8) as f32) * (1.0 / 16777216.0);
                     use_far = h < smooth;

@@ -998,23 +998,23 @@ function buildNecropolis(scene: Node, wall: Wall, rng: () => number, stone: Mate
 export function buildGate(scene: Node, wall: Wall, angle: number, stone: Material, iron: Material, updaters: Updater[],
   place?: GatePlace): Portal {
   const g = new Node();
-  const pillarGeo = boxWithUV(1.3, 5.2, 1.9, 0.35);
+  // Merge the gate's 6 static stone pieces into 2 meshes matching exact shadow flags (pillars receiveShadow, top doesn't).
+  const pillarParts: Geometry[] = [];
+  const topParts: Geometry[] = [];
   for (const s of [-1, 1]) {
-    const p = new Mesh(pillarGeo, stone);
-    p.position.set(s * (GATE_W / 2 + 0.5), 2.6, 0);
-    p.castShadow = p.receiveShadow = true;
-    g.add(p);
-    const spike = new Mesh(shapes.cone(0.75, 1.6, 4).rotateY(Math.PI / 4), stone);
-    spike.position.set(s * (GATE_W / 2 + 0.5), 6.0, 0);
-    spike.castShadow = true;
-    g.add(spike);
+    const px = s * (GATE_W / 2 + 0.5);
+    pillarParts.push(boxWithUV(1.3, 5.2, 1.9, 0.35).translate(px, 2.6, 0).toNonIndexed());
+    topParts.push(shapes.cone(0.75, 1.6, 4).rotateY(Math.PI / 4).translate(px, 6.0, 0).toNonIndexed());
   }
-  const arch = new Mesh(shapes.torus(GATE_W / 2 + 0.2, 0.45, 8, 24, Math.PI), stone);
-  arch.position.y = 4.1; arch.castShadow = true;
-  g.add(arch);
-  const lintel = new Mesh(boxWithUV(GATE_W + 2.4, 0.6, 2.0, 0.4), stone);
-  lintel.position.y = 5.0; lintel.castShadow = true;
-  g.add(lintel);
+  topParts.push(
+    shapes.torus(GATE_W / 2 + 0.2, 0.45, 8, 24, Math.PI).translate(0, 4.1, 0).toNonIndexed(),
+    boxWithUV(GATE_W + 2.4, 0.6, 2.0, 0.4).translate(0, 5.0, 0).toNonIndexed(),
+  );
+  const pillarsM = new Mesh(mergeGeometries(pillarParts), stone);
+  pillarsM.castShadow = pillarsM.receiveShadow = true;
+  const topM = new Mesh(mergeGeometries(topParts), stone);
+  topM.castShadow = true;
+  g.add(pillarsM, topM);
   // a raised portcullis: its teeth hang under the lintel
   const bars = new Mesh(mergeGeometries(Array.from({ length: 7 }, (_, i) =>
     shapes.cone(0.06, 0.7, 4).rotateX(Math.PI).translate((i - 3) * 0.6, 4.35, 0.9).toNonIndexed())), iron);
@@ -1031,11 +1031,12 @@ export function buildGate(scene: Node, wall: Wall, angle: number, stone: Materia
 /** A spirit beacon: a carved pedestal whose iron prongs cradle a cold flame (a teardrop with
  * rising noise bands and a bright rim round a white-hot core), circled by two rune rings. */
 function buildBeacon(scene: Node, x: number, z: number, stone: Material, iron: Material, flameMat: LookMaterial, updaters: Updater[]): void {
-  const plinth = new Mesh(boxWithUV(1.3, 0.14, 1.3, 0.6), stone);
-  plinth.position.set(x, 0.07, z); plinth.rotation.y = Math.PI / 4;
   const pts = [[0.6, 0.14], [0.6, 0.22], [0.48, 0.26], [0.48, 0.32], [0.34, 0.38], [0.24, 0.46], [0.2, 0.66], [0.27, 0.7], [0.27, 0.75], [0.2, 0.79],
     [0.18, 0.92], [0.26, 0.97], [0.42, 1.05], [0.5, 1.13], [0.52, 1.18], [0.44, 1.18], [0.3, 1.11], [0, 1.08]].map(([a, b]) => new Vec2(a, b));
-  const ped = new Mesh(shapes.lathe(pts, 16), stone);
+  const ped = new Mesh(mergeGeometries([
+    boxWithUV(1.3, 0.14, 1.3, 0.6).rotateY(Math.PI / 4).translate(0, 0.07, 0).toNonIndexed(),
+    shapes.lathe(pts, 16).toNonIndexed(),
+  ]), stone);
   ped.position.set(x, 0, z);
   // four iron prongs rising from the bowl's rim and curling in over the flame
   const prongs = new Mesh(mergeGeometries([0, 1, 2, 3].map((k) => {
@@ -1045,7 +1046,7 @@ function buildBeacon(scene: Node, x: number, z: number, stone: Material, iron: M
     return shapes.tube(curve, 12, 0.03, 5, false).toNonIndexed();
   })), iron);
   prongs.position.set(x, 0, z);
-  for (const m of [plinth, ped, prongs]) { m.castShadow = m.receiveShadow = true; scene.add(m); }
+  for (const m of [ped, prongs]) { m.castShadow = m.receiveShadow = true; scene.add(m); }
 
   const flame = new Mesh(teardropGeo(), flameMat);
   flame.position.set(x, 1.12, z);
@@ -1123,13 +1124,14 @@ function beaconFlameMat(updaters: Updater[]): LookMaterial {
  *  of heroes' stage: world/heroHall.ts), `slabs` how wide its slabs are against the crypt's (the village's hall's dais
  *  leaves less room). */
 export function buildBrazier(scene: Node, x: number, z: number, a: number, iron: Material, stone: Material, updaters: Updater[], y0 = 0, glow = 15, flames = 1, slabs = 1): PointLight {
-  // two stepped slabs lift the fire
-  for (const [w, y] of [[2.4 * slabs, 0.14], [1.7 * slabs, 0.4]]) {
-    const step = new Mesh(boxWithUV(w, 0.28, w, 0.5), stone);
-    step.position.set(x, y0 + y, z); step.rotation.y = Math.PI / 2 - a;   // square to the wall
-    step.castShadow = step.receiveShadow = true;
-    scene.add(step);
-  }
+  // two stepped slabs lift the fire (merged into 1 static stone mesh)
+  const steps = new Mesh(mergeGeometries([
+    boxWithUV(2.4 * slabs, 0.28, 2.4 * slabs, 0.5).translate(0, 0.14, 0).toNonIndexed(),
+    boxWithUV(1.7 * slabs, 0.28, 1.7 * slabs, 0.5).translate(0, 0.4, 0).toNonIndexed(),
+  ]), stone);
+  steps.position.set(x, y0, z); steps.rotation.y = Math.PI / 2 - a;   // square to the wall
+  steps.castShadow = steps.receiveShadow = true;
+  scene.add(steps);
   const lift = y0 + 0.54;
   const pts = [[0.2, 0], [0.12, 0.1], [0.1, 0.8], [0.25, 0.9], [0.6, 1.1], [0.65, 1.25], [0.5, 1.2], [0, 1.05]].map(([a, b]) => new Vec2(a, b));
   const bowl = new Mesh(shapes.lathe(pts, 12), iron);

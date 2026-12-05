@@ -153,24 +153,56 @@ export function hurtPropsIn(by: Player, x: number, z: number, radius: number, am
   hurtPropsNear(x, z, radius, amount, seen);
 }
 
+const _hurtSeen = new Set<Prop>();
+let _breakRef: Obstacle[] | null = null;
+let _breakRev = -1;
+const _breakables: Obstacle[] = [];
+
+/** Cached list of currently-unbroken breakable obstacles (rebuilt only on biome load or prop break/raise). */
+function liveBreakables(): readonly Obstacle[] {
+  const obs = G.arena.obstacles;
+  if (obs !== _breakRef || state.rev !== _breakRev) {
+    _breakRef = obs;
+    _breakRev = state.rev;
+    _breakables.length = 0;
+    for (let i = 0; i < obs.length; i++) {
+      const o = obs[i];
+      if (o.prop && !o.prop.broken) _breakables.push(o);
+    }
+  }
+  return _breakables;
+}
+
 /** Every prop a circle at (x, z) touches takes `amount`, once per call: a foe's blow or slam landing there, or a
  *  hero's area (`hurtPropsIn`). Where the fight is simulated alone (`hurtProp`). */
 export function hurtPropsNear(x: number, z: number, radius: number, amount: number, seen?: Set<Prop>): void {
-  const hit = seen ?? new Set<Prop>();
-  for (const o of [...G.arena.obstacles]) {   // (a copy: breaking one takes its circles out)
+  const list = liveBreakables();
+  if (list.length === 0) return;
+  const hit = seen ?? _hurtSeen;
+  if (!seen) _hurtSeen.clear();
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i];
     const p = o.prop;
-    if (!p || hit.has(p) || Math.hypot(o.x - x, o.z - z) > radius + o.r) continue;
+    if (!p || p.broken || hit.has(p)) continue;
+    const dx = o.x - x, dz = o.z - z, lim = radius + o.r;
+    if (dx * dx + dz * dz > lim * lim) continue;
     hit.add(p);
     hurtProp(o, amount);
   }
+  if (!seen) _hurtSeen.clear();
 }
 /** A big foe's body of `radius` at (x, z) breaking every breakable prop it walks into (`TRAMPLES_FROM`): as it's kept
  *  off the props, before it's pushed off one. Where the fight is simulated alone (`hurtProp`). */
 export function trampleProps(x: number, z: number, radius: number): void {
   if (radius < TRAMPLES_FROM) return;
-  for (const o of [...G.arena.obstacles]) {
+  const list = liveBreakables();
+  if (list.length === 0) return;
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i];
     const p = o.prop;
-    if (!p || p.broken || Math.hypot(o.x - x, o.z - z) >= o.r + radius) continue;
+    if (!p || p.broken) continue;
+    const dx = o.x - x, dz = o.z - z, lim = o.r + radius;
+    if (dx * dx + dz * dz >= lim * lim) continue;
     hurtProp(o, p.life);
   }
 }
