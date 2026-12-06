@@ -80,9 +80,10 @@ const SETTINGS = {
    *  each is drawn over what's behind it, so fewer is less of the GPU's fill */
   particles: { high: 1, medium: 1, low: 1, verylow: 0.5 },
   /** the most pixels the scene renders, counted on the screen (Infinity: all the screen's own); never by the OS's
-   *  scaling, which says nothing of what the hardware draws. Every level renders them all: what a level cuts is
-   *  other work ("I want to run the game at full phone res") */
-  pixels: { high: Infinity, medium: Infinity, low: Infinity, verylow: Infinity },
+   *  scaling, which says nothing of what the hardware draws. Medium caps the 3D scene target at 2.55M px
+   *  (untouched on 1080p desktops; 2340x1080 = ~385 PPI on 3120x1440 flagship phones) while UI/HUD/overlays stay
+   *  at 100% native screen pixels via `resize_scene`, and Very low stays Infinity for its direct-to-screen path. */
+  pixels: { high: Infinity, medium: 2_550_000, low: Infinity, verylow: Infinity },
   /** the lit shading made plain on WebGPU (`setPlainLitOnWebGPU` in core/webgpu.ts): no surface maps (normal,
    *  roughness, metalness, occlusion), built without that code at the boot's level (each shadow read with one
    *  lookup there), a uniform's branch once the game shows. A quarter of a phone's frame (trace DM4B-R468). WebGL's
