@@ -1,74 +1,32 @@
 // The Thornwood's floor, grass and light under the Rust engine: `world/forestNodes.ts`'s nodes as WGSL for the
 // engine's hooks: the moss tinted over the floor (its pebbles and leaves stood up out of the soil:
 // looks/relief.ts), the grass's tufts swaying in the wind, the shafts of light.
-import { ClampToEdgeWrapping, DataTexture, LinearFilter, NoColorSpace, RGBAFormat, type Color } from '../api/index.ts';
+import type { Color } from '../api/index.ts';
 import type { Sway } from '../../world/forestNodes';
 import type { FloorRelief } from '../../core/parallax';
 import { movedByNumbers, rustShader, type RustLook, type RustShader } from '../custom';
-import { sampleNoiseTable } from './noiseTable';
+import { noiseTable, noiseWgsl } from './noiseTable';
 import { RELIEF, reliefNumbers } from './relief';
-
-const MOSS_SPAN = 112;
-const MOSS_SIDE = 512;
-let forestMossTex: DataTexture | null = null;
-
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
-  return t * t * (3 - 2 * t);
-}
-
-/** Static Thornwood moss map (512x512 RGBA8 = 1 MB covering [-56, +56] m):
- *  R = moss blend weight (smoothstep(0.4, 0.7, 3-octave patches) * 0.75), G = fine moss tint brightness / 1.3.
- *  Uses the shared deterministic `noiseTable` lattice (`sampleNoiseTable`) instead of 16 GPU fract(sin(...)) calls. */
-function forestMossMap(): DataTexture {
-  if (forestMossTex) return forestMossTex;
-  const data = new Uint8Array(MOSS_SIDE * MOSS_SIDE * 4);
-  for (let row = 0; row < MOSS_SIDE; row++) {
-    const wz = ((row + 0.5) / MOSS_SIDE - 0.5) * MOSS_SPAN;
-    for (let col = 0; col < MOSS_SIDE; col++) {
-      const wx = ((col + 0.5) / MOSS_SIDE - 0.5) * MOSS_SPAN;
-      const patches = sampleNoiseTable(wx * 0.11, wz * 0.11, 0) * 0.6
-        + sampleNoiseTable(wx * 0.37 + 7.0, wz * 0.37 + 7.0, 0) * 0.3
-        + sampleNoiseTable(wx * 1.3, wz * 1.3, 0) * 0.1;
-      const moss = smoothstep(0.4, 0.7, patches) * 0.75;
-      const fine = (sampleNoiseTable(wx * 3.1, wz * 3.1, 0) * 0.6 + 0.7) / 1.3;
-      const at = (row * MOSS_SIDE + col) * 4;
-      data[at] = Math.round(moss * 255);
-      data[at + 1] = Math.round(fine * 255);
-      data[at + 3] = 255;
-    }
-  }
-  forestMossTex = new DataTexture(data, MOSS_SIDE, MOSS_SIDE, RGBAFormat);
-  forestMossTex.colorSpace = NoColorSpace;
-  forestMossTex.minFilter = forestMossTex.magFilter = LinearFilter;
-  forestMossTex.wrapS = forestMossTex.wrapT = ClampToEdgeWrapping;
-  forestMossTex.generateMipmaps = false;
-  forestMossTex.needsUpdate = true;
-  return forestMossTex;
-}
-
-const MOSS_NOISE = /* wgsl */ `
-fn moss_hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
-fn moss_noise(p: vec2f) -> f32 {
-  let i = floor(p);
-  var f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(moss_hash(i), moss_hash(i + vec2f(1.0, 0.0)), f.x),
-    mix(moss_hash(i + vec2f(0.0, 1.0)), moss_hash(i + vec2f(1.0, 1.0)), f.x), f.y);
-}
-`;
 
 const MOSS: RustShader = rustShader({
   name: 'forest-moss',
-  hooks: RELIEF + /* wgsl */ `
+  // (the moss's value noise read from the noise table's blue, a gather a value where its shader made four
+  // `fract(sin(...))` hashes, 16 a pixel of the floor: the table holds those hashes' own lattice, so the patches
+  // lie where they lay. #1238 first baked the whole moss into a map of its own, 1 MB: another pattern (the
+  // formula in 64-bit floats), its fine tint blurred in 22 cm texels, held to its edge past 56 m)
+  hooks: noiseWgsl('moss_table', 't_extra0') + RELIEF + /* wgsl */ `
 fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {}
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   relief_at(s, in, m.c[0]);
-  let moss = textureSampleLevel(t_extra0, samp, in.world.xz / ${MOSS_SPAN.toFixed(1)} + 0.5, 0.0);
-  if (moss.r > 0.001) {
-    let tint = vec3f(0.045, 0.09, 0.025) * (moss.g * 1.3);
-    (*s).base = vec4f(mix((*s).base.rgb, tint, moss.r), (*s).base.a);
+  let xz = in.world.xz;
+  let patches = moss_table_b(xz * 0.11) * 0.6 + moss_table_b(xz * 0.37 + 7.0) * 0.3 + moss_table_b(xz * 1.3) * 0.1;
+  let moss = smoothstep(0.4, 0.7, patches);
+  // (the tint's own noise read only where there's moss to tint: a gather takes no gradients, so the branch
+  // leaves it out)
+  if (moss > 0.0) {
+    let tint = vec3f(0.045, 0.09, 0.025) * (moss_table_b(xz * 3.1) * 0.6 + 0.7);
+    (*s).base = vec4f(mix((*s).base.rgb, tint, moss * 0.75), (*s).base.a);
   }
   return true;
 }
@@ -95,9 +53,22 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool { return true;
 `,
 });
 
+/** the value noise the shafts' dust drifts by, hashed in the shader (the moss's was this too, till it read the
+ *  noise table: the shafts are a few pixels' worth, and their noise moves with the clock) */
+const DUST_NOISE = /* wgsl */ `
+fn moss_hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+fn moss_noise(p: vec2f) -> f32 {
+  let i = floor(p);
+  var f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(moss_hash(i), moss_hash(i + vec2f(1.0, 0.0)), f.x),
+    mix(moss_hash(i + vec2f(0.0, 1.0)), moss_hash(i + vec2f(1.0, 1.0)), f.x), f.y);
+}
+`;
+
 const SHAFTS: RustShader = rustShader({
   name: 'forest-shafts',
-  hooks: MOSS_NOISE + /* wgsl */ `
+  hooks: DUST_NOISE + /* wgsl */ `
 fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {}
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
@@ -116,7 +87,7 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
 export const mossLook = (relief: FloorRelief): RustLook => movedByNumbers({
   shader: MOSS,
   casts: true,
-  maps: [forestMossMap()],
+  maps: [noiseTable()],
   numbersUsed: 4,
   numbers(out) { reliefNumbers(out, 0, relief); },
 });
