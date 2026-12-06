@@ -14,7 +14,7 @@ const SETTINGS = {
   /** the light in the air's cells across the view (`engine/air.ts`, Bulwark's gpu/volume.rs; 0: none): its cost is
    *  the grid's, not the screen's pixels. Very low draws its scene straight onto the screen, with no frame of light
    *  to lay it over */
-  airCells: { high: 160, medium: 128, low: 96, verylow: 0 },
+  airCells: { high: 160, medium: 64, low: 64, verylow: 0 },
   /** the share of the scene's pixels each way bloom draws at (`setBloomShare` in core/renderer.ts): Low's half,
    *  a quarter of the pixels (an S25 Edge's bloom was 6 ms of an 80 ms frame at full res) */
   // (0: no bloom at all, Very low's)
@@ -25,7 +25,7 @@ const SETTINGS = {
    *  at this level in 18.4 ms, 8.6 of it with nothing lit (H7ME-H1EV), where 100 frames a second on a warm phone
    *  takes 4.2 */
   bareLit: { high: false, medium: false, low: false, verylow: true },
-  bloomShare: { high: 1, medium: 1, low: 0.5, verylow: 0 },
+  bloomShare: { high: 1, medium: 0.5, low: 0.5, verylow: 0 },
   /** the share of the floor's clutter drawn: grass, ferns, pebbles, rocks, bones (`setClutterShare` in
    *  world/culling.ts) */
   clutter: { high: 1, medium: 1, low: 1, verylow: 0.34 },
@@ -33,10 +33,10 @@ const SETTINGS = {
    *  world/skull.ts) */
   coarseProps: { high: false, medium: false, low: true, verylow: true },
   /** the rounds a skirt's cloth is draped over the limbs a frame (`setDrapeRounds` in entities/models/armor.ts) */
-  drapeRounds: { high: 3, medium: 4, low: 2, verylow: 2 },
+  drapeRounds: { high: 3, medium: 2, low: 2, verylow: 2 },
   /** whether the flames take the lite path (`setFlameSteps` in world/fire.ts): the nearest loop frame alone and no
    *  strands at each step, a third of the volume's reads, near the old fire's cost (#461) */
-  flameLite: { high: false, medium: false, low: true, verylow: true },
+  flameLite: { high: false, medium: true, low: true, verylow: true },
   /** the share of a fire's ray-march steps its flames take (`setFlameSteps` in world/fire.ts): each step is up to
    *  three reads of the flames' volume at every pixel they cover */
   flameSteps: { high: 1, medium: 0.75, low: 0.75, verylow: 0.35 },
@@ -51,7 +51,7 @@ const SETTINGS = {
    *  world/meadow.ts): twice, a quarter of the blades cover the ground as before, a quarter of the vertices shaded
    *  (on an S25 Edge at full res the grass was 21 ms of an 80 ms frame; Very low's four times, a sixteenth: a laptop's
    *  integrated GPU drew 5 frames a second over the shoulder, the grass 296k of its 534k triangles) */
-  grassSpread: { high: 1, medium: 1, low: 2, verylow: 4 },
+  grassSpread: { high: 1, medium: 1.5, low: 2, verylow: 4 },
   /** whether the grass's near blades are tufts of thin blades, each its own way (`setGrassTufts` in world/meadow.ts):
    *  three times their vertices, High's alone */
   grassTufts: { high: true, medium: false, low: false, verylow: false },
@@ -61,13 +61,13 @@ const SETTINGS = {
   /** the heroes' geometric detail (hair locks, fur tufts, curve segments), 1 = full; taken when a hero is built */
   heroDetail: { high: 1, medium: 0.6, low: 0.35, verylow: 0.2 },
   /** enemies further than this from the local player (m) skip the leg IK (models/ik.ts): their walk cycle's own legs */
-  ikRange: { high: Infinity, medium: Infinity, low: 14, verylow: 6 },
+  ikRange: { high: Infinity, medium: 20, low: 14, verylow: 6 },
   /** the share of the village's lamps' reach, and whether they read the shadows' map of what stands round them
    *  (`setLampQuality` in core/lamps.ts) */
   lampReach: { high: 1, medium: 1, low: 0.7, verylow: 0.7 },
   lampShadows: { high: true, medium: true, low: false, verylow: false },
   /** the share of the thicket's leaf cards drawn (`setLeafShare` in world/culling.ts) */
-  leaves: { high: 1, medium: 1, low: 1, verylow: 0.5 },
+  leaves: { high: 1, medium: 0.75, low: 0.65, verylow: 0.5 },
   /** the most marks lying on the ground at once (`setMarksMost` in fx/marks.ts), the oldest lifted past it: a count
    *  alone, the lit shader the same (a pixel reads its cell's 16 at most whatever the count) */
   marks: { high: 512, medium: 256, low: 128, verylow: 64 },
@@ -93,9 +93,9 @@ const SETTINGS = {
   plainSlipware: { high: false, medium: false, low: false, verylow: true },
   /** a co-op partner and a foe out of view or past the leg IK's range (`ikRange`) are posed one frame in this many,
    *  the time between given to that one (`Player.pose`, `Enemy.animate`); the local hero every frame */
-  poseEvery: { high: 1, medium: 1, low: 1, verylow: 2 },
+  poseEvery: { high: 1, medium: 2, low: 2, verylow: 2 },
   /** the floors' relief: the most steps down each view ray (core/parallax.ts), 0 = flat */
-  relief: { high: 12, medium: 8, low: 0, verylow: 0 },
+  relief: { high: 12, medium: 0, low: 0, verylow: 0 },
   /** whether the sun's (moon's) shadow is drawn every other frame, whatever the frame rate (`setShadowInTurns` in
    *  core/renderer.ts): its pass draws every caster again */
   shadowInTurns: { high: false, medium: false, low: false, verylow: true },
