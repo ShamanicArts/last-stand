@@ -107,8 +107,8 @@ fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {
 }
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
-  // (read before anything is left out: the share of hair a painted face's roughness map's blue holds)
-  let hair_share = textureSample(t_orm, samp, in.uv).b * 4.0;
+  let uv_dx = dpdx(in.uv);
+  let uv_dy = dpdy(in.uv);
   // (a sculpt with no unwrapping of its own, a hand: its colour, roughness and normal maps each read flat along
   // each axis of the space it was sculpted in, blended by how squarely it faced each there; m.c[7].w tiles a
   // metre, 0 for none)
@@ -143,19 +143,32 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   var dn = 0.0;
   if (max(dissolve, char) > 0.0) { dn = kit_noise3(at * 7.0) * 0.65 + kit_noise3(at * 19.0) * 0.35; }
   if (dissolve > 0.0 && dn < dissolve) { return false; }
-  // (a painted face's hair in another colour: the picked colour less the face's own, in the paint's sRGB, added
-  // in the share of hair its roughness map's blue holds)
+  // (a painted face's hair in another colour: read t_orm only for painted faces, skipping a fetch on 99% of kit pixels)
   if (m.c[5].w > 0.5) {
+    let hair_share = textureSampleGrad(t_orm, samp, in.uv, uv_dx, uv_dy).b * 4.0;
     let painted = pow(max((*s).base.rgb, vec3f(0.0)), vec3f(1.0 / 2.2)) + m.c[6].xyz * hair_share;
     (*s).base = vec4f(pow(max(painted, vec3f(0.0)), vec3f(2.2)), (*s).base.a);
   }
-  let frost = mix((*s).base.rgb, vec3f(0.55, 0.8, 1.0), frozen * 0.75);
-  (*s).base = vec4f(mix(frost, vec3f(0.045, 0.035, 0.03), char * 0.9), (*s).base.a);
+  if (frozen > 0.0) {
+    (*s).base = vec4f(mix((*s).base.rgb, vec3f(0.55, 0.8, 1.0), frozen * 0.75), (*s).base.a);
+  }
+  if (char > 0.0) {
+    (*s).base = vec4f(mix((*s).base.rgb, vec3f(0.045, 0.035, 0.03), char * 0.9), (*s).base.a);
+  }
   var edge = 0.0;
   if (dissolve > 0.0) { edge = 1.0 - smoothstep(dissolve, dissolve + 0.09, dn); }
-  let facing = clamp(dot((*s).normal, normalize(g.cam_pos.xyz - in.world)), 0.0, 1.0);
-  let near = clamp(pow(in.depth / ${NEAR_GLOW.ref.toFixed(1)}, ${NEAR_GLOW.pow.toFixed(2)}), ${NEAR_GLOW.min.toFixed(2)}, 1.0);
-  (*s).emissive = ((*s).emissive * mix(1.0, near, m.c[1].x) + m.c[2].rgb * pow(1.0 - facing, 3.0) + in.own1.rgb * edge * 3.0
+  let rim_col = m.c[2].rgb;
+  var rim_term = vec3f(0.0);
+  if (rim_col.r + rim_col.g + rim_col.b > 0.0) {
+    let facing = clamp(dot((*s).normal, normalize(g.cam_pos.xyz - in.world)), 0.0, 1.0);
+    let f = 1.0 - facing;
+    rim_term = rim_col * (f * f * f);
+  }
+  var near = 1.0;
+  if (m.c[1].x > 0.0 || char > 0.0 || hit > 0.0) {
+    near = clamp(pow(in.depth / ${NEAR_GLOW.ref.toFixed(1)}, ${NEAR_GLOW.pow.toFixed(2)}), ${NEAR_GLOW.min.toFixed(2)}, 1.0);
+  }
+  (*s).emissive = ((*s).emissive * mix(1.0, near, m.c[1].x) + rim_term + in.own1.rgb * edge * 3.0
       + vec3f(0.25, 0.55, 0.9) * frozen * 0.35) * (1.0 - 0.7 * char)
     + vec3f(1.0, 0.32, 0.06) * char * smoothstep(0.6, 0.78, dn) * 1.6 * near
     + vec3f(1.0, 0.9, 0.85) * hit * 0.45 * near;

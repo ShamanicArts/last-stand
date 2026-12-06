@@ -41,27 +41,34 @@ const DAMP: RustShader = rustShader({
 fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {}
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
-  // (the cobbles stood up out of their grout: their maps read where the view's ray meets them)
-  let cobbles_at = relief_at(s, in, m.c[3]);
+  let uv_dx = dpdx(in.uv);
+  let uv_dy = dpdy(in.uv);
   let xz = in.world.xz;
+  let soil_at = xz / m.c[0].y;
+  let soil_dx = dpdx(soil_at);
+  let soil_dy = dpdy(soil_at);
+  // (the cobbles stood up out of their grout: their maps read where the view's ray meets them; rel.z carries orm.r)
+  let rel = relief_at(s, in, m.c[3]);
   if (m.c[2].w < 0.5) {
     (*s).shade = dimmed_outside(xz);
     return true;
   }
-  let damp = textureSample(t_extra0, samp, xz / m.c[0].x).rgb;
-  let stone_top = textureSampleGrad(t_orm, samp, cobbles_at, dpdx(in.uv), dpdy(in.uv)).r;
-  let soil_at = xz / m.c[0].y;
-  let soil = textureSample(t_extra1, samp, soil_at).rgb;
-  let soil_bump = textureSample(t_extra2, samp, soil_at).xyz * 2.0 - 1.0;
-  let soil_rough = textureSample(t_extra3, samp, soil_at).g;
+  let damp = textureSampleLevel(t_extra0, samp, xz / m.c[0].x, 0.0).rgb;
   // (each spot's reach is its z: the earth's edge ragged by the damp's own noise, cut round the cobbles' tops)
   var earth = 0.0;
   var inward = 1.0;
+  var stone_top = rel.z;
   let spots = u32(m.c[1].x);
+  let damp_jit = damp.g - 0.5;
+  let stone_pad = abs(m.c[0].w) * 0.5 + m.c[1].w;
   for (var i = 0u; i < spots; i++) {
     let spot = m.c[4u + i].xyz;
     let reach = spot.z;
-    let away = length(xz - spot.xy) + (damp.g - 0.5) * reach * m.c[0].z;
+    let diff = xz - spot.xy;
+    let bound = reach * (1.0 + abs(m.c[0].z) * 0.5) + stone_pad;
+    if (dot(diff, diff) > bound * bound) { continue; }
+    if (stone_top < 0.0) { stone_top = textureSampleGrad(t_orm, samp, rel.xy, uv_dx, uv_dy).r; }
+    let away = length(diff) + damp_jit * reach * m.c[0].z;
     let edge = away - reach - (0.5 - stone_top) * m.c[0].w;
     earth = max(earth, 1.0 - smoothstep(-m.c[1].z, m.c[1].w, edge));
     inward = min(inward, away / max(reach, 1e-3));
@@ -71,13 +78,21 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   // moss creeping in from the wall
   let moss = smoothstep(22.0, 28.0, length(xz)) * damp.b;
   shade = mix(shade, vec3f(0.05, 0.075, 0.035), moss * 0.7);
-  // bare soil, darker in towards the trunk
-  (*s).base = vec4f(mix(shade, soil * (clamp(inward, 0.0, 1.0) * 0.25 + 0.75), earth), (*s).base.a);
   let wet = damp.r * (1.0 - earth);
-  (*s).roughness = mix(mix((*s).roughness, 0.42, wet), soil_rough, earth);
-  // the soil's own relief, its tangent space the floor's (u along x, v along z, up its normal)
-  let soil_up = normalize(vec3f(soil_bump.x, soil_bump.z, -soil_bump.y));
-  (*s).normal = normalize(mix((*s).normal, soil_up, earth));
+  // Over 95% of the crypt floor has earth == 0: skip all 3 soil texture fetches and normal blending there.
+  if (earth > 0.001) {
+    let soil = textureSampleGrad(t_extra1, samp, soil_at, soil_dx, soil_dy).rgb;
+    let soil_bump = textureSampleGrad(t_extra2, samp, soil_at, soil_dx, soil_dy).xyz * 2.0 - 1.0;
+    let soil_rough = textureSampleGrad(t_extra3, samp, soil_at, soil_dx, soil_dy).g;
+    (*s).base = vec4f(mix(shade, soil * (clamp(inward, 0.0, 1.0) * 0.25 + 0.75), earth), (*s).base.a);
+    (*s).roughness = mix(mix((*s).roughness, 0.42, wet), soil_rough, earth);
+    // the soil's own relief, its tangent space the floor's (u along x, v along z, up its normal)
+    let soil_up = normalize(vec3f(soil_bump.x, soil_bump.z, -soil_bump.y));
+    (*s).normal = normalize(mix((*s).normal, soil_up, earth));
+  } else {
+    (*s).base = vec4f(shade, (*s).base.a);
+    (*s).roughness = mix((*s).roughness, 0.42, wet);
+  }
   (*s).shade = dimmed_outside(xz);
   return true;
 }

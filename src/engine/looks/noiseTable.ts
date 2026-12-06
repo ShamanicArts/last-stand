@@ -16,10 +16,11 @@ const hashOf = (x: number, y: number, a: number, b: number): number => {
 };
 
 let table: DataTexture | null = null;
+let tableBytes: Uint8Array | null = null;
 
-/** The table (64 thousand cells, 256 KB as bytes on the GPU), made the first time it's asked for. */
-export function noiseTable(): DataTexture {
-  if (table) return table;
+/** Build or return the raw 256x256 RGBA hash lattice bytes (R: paving/blades, G: meadow mask). */
+function noiseBytes(): Uint8Array {
+  if (tableBytes) return tableBytes;
   const data = new Uint8Array(SIDE * SIDE * 4);
   for (let y = 0; y < SIDE; y++) {
     for (let x = 0; x < SIDE; x++) {
@@ -29,7 +30,36 @@ export function noiseTable(): DataTexture {
       data[at + 3] = 255;
     }
   }
-  table = new DataTexture(data, SIDE, SIDE, RGBAFormat);
+  tableBytes = data;
+  return data;
+}
+
+/** CPU evaluator matching `noiseWgsl`'s `_r`/`_g` gather+smoothstep lattice to the byte, for static ground bakes. */
+export function sampleNoiseTable(x: number, y: number, channel: 0 | 1): number {
+  const bytes = noiseBytes();
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  let fx = x - ix;
+  let fy = y - iy;
+  fx = fx * fx * (3 - 2 * fx);
+  fy = fy * fy * (3 - 2 * fy);
+  const x0 = ix & (SIDE - 1);
+  const y0 = iy & (SIDE - 1);
+  const x1 = (x0 + 1) & (SIDE - 1);
+  const y1 = (y0 + 1) & (SIDE - 1);
+  const c00 = bytes[(y0 * SIDE + x0) * 4 + channel] / 255;
+  const c10 = bytes[(y0 * SIDE + x1) * 4 + channel] / 255;
+  const c01 = bytes[(y1 * SIDE + x0) * 4 + channel] / 255;
+  const c11 = bytes[(y1 * SIDE + x1) * 4 + channel] / 255;
+  const a = c00 + (c10 - c00) * fx;
+  const b = c01 + (c11 - c01) * fx;
+  return a + (b - a) * fy;
+}
+
+/** The table (64 thousand cells, 256 KB as bytes on the GPU), made the first time it's asked for. */
+export function noiseTable(): DataTexture {
+  if (table) return table;
+  table = new DataTexture(noiseBytes(), SIDE, SIDE, RGBAFormat);
   table.wrapS = table.wrapT = RepeatWrapping;
   table.needsUpdate = true;
   return table;

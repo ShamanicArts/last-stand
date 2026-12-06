@@ -12,7 +12,7 @@ import type { BladeNumbers, BladeUniforms } from '../../world/meadowNodes';
 import { rustShader, type RustLook, type RustShader } from '../custom';
 import { TUNE } from '../globals';
 import { ONE_GRASS } from '../../world/meadowOne';
-import { noiseTable, noiseWgsl } from './noiseTable';
+import { noiseTable, noiseWgsl, sampleNoiseTable } from './noiseTable';
 import { SOLID_RANGE } from '../../world/meadowSolids';
 
 /** each mask with the solids' map in its green, made the first time it's asked for (both are made once, at build) */
@@ -409,6 +409,68 @@ fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
 `,
 });
 
+/** Static sward bake cached per meadow mask: R = pre-warped mask (replaces 4 warp gathers + 1 mask fetch),
+ *  G = 2-octave sward patches, B = 1-octave bare patches, A = raw unwarped mask (for bare level). Same 512x512
+ *  (1 MB) footprint as the original mask texture it replaces on `swardLook`. */
+const swardBaked = new WeakMap<Texture, DataTexture>();
+
+function bakeSwardMap(mask: Texture, half: number): DataTexture {
+  let made = swardBaked.get(mask);
+  if (made) return made;
+  const canvas = (mask as CanvasTexture).image as HTMLCanvasElement;
+  const side = canvas.width;
+  const src = canvas.getContext('2d')!.getImageData(0, 0, side, side).data;
+  const out = new Uint8Array(side * side * 4);
+  const span = half * 2;
+  const readMaskBilinear = (u: number, v: number): number => {
+    const cu = u < 0 ? 0 : u > 1 ? 1 : u;
+    const cv = v < 0 ? 0 : v > 1 ? 1 : v;
+    const gx = cu * side - 0.5;
+    const gy = cv * side - 0.5;
+    const x0 = Math.max(0, Math.min(side - 1, Math.floor(gx)));
+    const y0 = Math.max(0, Math.min(side - 1, Math.floor(gy)));
+    const x1 = Math.min(side - 1, x0 + 1);
+    const y1 = Math.min(side - 1, y0 + 1);
+    const fx = Math.max(0, Math.min(1, gx - x0));
+    const fy = Math.max(0, Math.min(1, gy - y0));
+    const m00 = src[(y0 * side + x0) * 4];
+    const m10 = src[(y0 * side + x1) * 4];
+    const m01 = src[(y1 * side + x0) * 4];
+    const m11 = src[(y1 * side + x1) * 4];
+    const a = m00 + (m10 - m00) * fx;
+    const b = m01 + (m11 - m01) * fx;
+    return (a + (b - a) * fy) / 255;
+  };
+  for (let row = 0; row < side; row++) {
+    const v = (row + 0.5) / side;
+    const wz = (v - 0.5) * span;
+    for (let col = 0; col < side; col++) {
+      const u = (col + 0.5) / side;
+      const wx = (u - 0.5) * span;
+      const sx = sampleNoiseTable(wx * 0.45, wz * 0.45, 1) - 0.5;
+      const sy = sampleNoiseTable(wx * 0.45 + 17.3, wz * 0.45 + 17.3, 1) - 0.5;
+      const qx = (sampleNoiseTable(wx * 1.7 + 5.1, wz * 1.7 + 5.1, 1) - 0.5) * 0.4;
+      const qy = (sampleNoiseTable(wx * 1.7 + 41.7, wz * 1.7 + 41.7, 1) - 0.5) * 0.4;
+      const warped = readMaskBilinear((wx + (sx + qx) * 1.4) / span + 0.5, (wz + (sy + qy) * 1.4) / span + 0.5);
+      const p0 = sampleNoiseTable(wx * 0.15, wz * 0.15, 0);
+      const p1 = sampleNoiseTable(wx * 0.9 + 4.0, wz * 0.9 + 4.0, 0);
+      const at = (row * side + col) * 4;
+      out[at] = Math.round(warped * 255);
+      out[at + 1] = Math.round((p0 * 0.6 + p1 * 0.4) * 255);
+      out[at + 2] = Math.round(p0 * 255);
+      out[at + 3] = src[at];
+    }
+  }
+  made = new DataTexture(out, side, side, RGBAFormat);
+  made.colorSpace = NoColorSpace;
+  made.minFilter = made.magFilter = LinearFilter;
+  made.wrapS = made.wrapT = ClampToEdgeWrapping;
+  made.generateMipmaps = false;
+  made.needsUpdate = true;
+  swardBaked.set(mask, made);
+  return made;
+}
+
 const SWARD: RustShader = rustShader({
   name: 'meadow-sward',
   hooks: SHARED + /* wgsl */ `
@@ -416,25 +478,38 @@ fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {}
 
 fn surface_hook(s: ptr<function, Surface>, in: VertexOut) -> bool {
   let xz = in.world.xz;
-  // (the material's colour less the vertices': those shade what's laid over it too)
+  let half = m.c[0].x;
+  let uv = xz / (half * 2.0) + 0.5;
+  // Single fetch carries pre-warped mask (r), 2-octave patches (g), 1-octave bare patches (b), and raw mask (a).
+  let baked = textureSampleLevel(t_extra0, samp, uv, 0.0);
+  let bare = fract(g.shelter_lit.z) > 0.1;
+  let read = select(baked.r, baked.a, bare);
+  // Early-out on bare earth / roads where no grass shows (~40% of village ground): 1 texture fetch total.
+  if (read <= 0.002) { return true; }
+  var grass = read;
+  let edge = 1.0 - abs(read * 2.0 - 1.0);
+  // Evaluate crisp high-frequency ragged edge noise ONLY along the narrow grass/earth transition (~10% of pixels).
+  if (edge > 0.002) {
+    if (bare) {
+      grass = clamp(read + (meadow_noise(xz * 4.7 + 3.7) - 0.5) * edge * 1.1, 0.0, 1.0);
+    } else {
+      let cut = meadow_noise(xz * 2.3 + 3.7) * 0.6 + meadow_noise(xz * 6.1) * 0.4;
+      grass = clamp(read + (cut - 0.5) * edge, 0.0, 1.0);
+    }
+  }
+  let blend = smoothstep(0.1, 0.7, grass);
+  if (blend <= 0.001) { return true; }
+  // Use baked patches inside the village bounds; fall back to live noise past +-half (distant fog horizon).
+  var patches = select(baked.g, baked.b, bare);
+  if (abs(xz.x) >= half || abs(xz.y) >= half) {
+    patches = blade_noise(xz * 0.15);
+    if (!bare) { patches = patches * 0.6 + blade_noise(xz * 0.9 + 4.0) * 0.4; }
+  }
   let tinted = max(in.color.rgb, vec3f(1e-4));
   let own = (*s).base.rgb / tinted;
-  var patches = blade_noise(xz * 0.15);
-  if (fract(g.shelter_lit.z) < 0.1) { patches = patches * 0.6 + blade_noise(xz * 0.9 + 4.0) * 0.4; }
   let shade = own.g * 0.6 + 0.8;
   let sward = mix(vec3f(0.05, 0.11, 0.025), vec3f(0.11, 0.17, 0.04), patches) * shade;
-  // (the barest level, the level's fraction in shelter_lit.z: the mask read where the pixel is and its edge cut
-  // by one read of the noise, where six made it ragged: three lookups a pixel in all. Nine were half a phone's
-  // frame out in the open at Very low, 8.4 ms of 16.1, WTSY-GXR3. With no noise at its edge the training yard's
-  // worn earth, the mask half way, was plain grass)
-  if (fract(g.shelter_lit.z) > 0.1) {
-    let read = mask_at(xz / (m.c[0].x * 2.0) + 0.5);
-    let edge = 1.0 - abs(read * 2.0 - 1.0);
-    let grass = clamp(read + (meadow_noise(xz * 4.7 + 3.7) - 0.5) * edge * 1.1, 0.0, 1.0);
-    (*s).base = vec4f(mix(own, sward, smoothstep(0.1, 0.7, grass)) * tinted, (*s).base.a);
-    return true;
-  }
-  (*s).base = vec4f(mix(own, sward, smoothstep(0.1, 0.7, meadow_at(xz, m.c[0].x))) * tinted, (*s).base.a);
+  (*s).base = vec4f(mix(own, sward, blend) * tinted, (*s).base.a);
   return true;
 }
 `,
@@ -479,7 +554,7 @@ export function bladeLook(u: BladeUniforms, combed: boolean, numbers: BladeNumbe
   };
 }
 
-/** The ground under the meadow: `mask` in the engine's first extra map. */
+/** The ground under the meadow: pre-baked static sward/patches map in `t_extra0`, noise lattice in `t_extra1`. */
 export function swardLook(mask: Texture, half: number): RustLook {
-  return { shader: SWARD, maps: [mask, noiseTable()], numbers(out) { out[0] = half; } };
+  return { shader: SWARD, maps: [bakeSwardMap(mask, half), noiseTable()], numbers(out) { out[0] = half; } };
 }

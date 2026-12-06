@@ -105,9 +105,12 @@ fn vertex_hook(v: ptr<function, Vertex>, instance: u32) {
   (*v).c2 = inst[2];
 }
 
+const SWARM_POW5 = array<u32, 8>(1u, 5u, 25u, 125u, 625u, 3125u, 15625u, 78125u);
+
 fn swarm_map(packs: vec2f, slot: u32, uv: vec2f, across: vec2f, down: vec2f) -> vec3f {
   let packed = u32(select(packs.x, packs.y, slot >= ${SLOTS_A_FLOAT}u) + 0.5);
-  let place = u32(pow(5.0, f32(slot % ${SLOTS_A_FLOAT}u)) + 0.5);
+  var pow5 = SWARM_POW5;
+  let place = pow5[slot % ${SLOTS_A_FLOAT}u];
   let which = (packed / place) % 5u;
   if (which == 1u) { return textureSampleGrad(t_extra0, samp, uv, across, down).rgb; }
   if (which == 2u) { return textureSampleGrad(t_extra1, samp, uv, across, down).rgb; }
