@@ -90,10 +90,11 @@
             <button data-q="auto">Auto<small></small></button><button data-q="high">High</button><button data-q="medium">Medium</button><button data-q="low">Low</button><button data-q="verylow">Very low</button>
           </div>
         </div>
-        <!-- the share of the screen's pixels each way the scene renders, the player's own (core/quality.ts setResolution) -->
+        <!-- the share of the screen's pixels each way the scene renders, the player's own (core/quality.ts
+             setResolution); Auto leaves it to the level and says the share drawn now -->
         <div class="opt-row quality-row"><span>Resolution</span>
           <div class="seg" id="opt-resolution">
-            <button data-r="1">100%</button><button data-r="0.75">75%</button><button data-r="0.5">50%</button><button data-r="0.25">25%</button>
+            <button data-r="auto">Auto<small></small></button><button data-r="1">100%</button><button data-r="0.75">75%</button><button data-r="0.5">50%</button><button data-r="0.25">25%</button>
           </div>
         </div>
         <!-- the performance overlay (ui/perfHud.ts): hidden, its frame rate and graph alone, or whole -->

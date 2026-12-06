@@ -10,13 +10,15 @@
 // window, else left for the settled one at its first quick window under the target and put off
 // for a few boots (`bootAuto`, `trialMissed`). No level is switched while a wave is fought: a step decided then waits
 // for the wave's end (`inFight`, `heldNow`), and a level is tried in the village alone. Every level renders the
-// screen's own pixels: what's cut is other work,
-// never the resolution (from play, "I want to run the game at full phone res, if we need
-// to cut, we need to cut something else, not resolution").
+// screen's own pixels, what's cut being other work (from play, "I want to run the game at full phone res, if we need
+// to cut, we need to cut something else, not resolution"), with one exception since #1241: on a dense screen held in
+// the hand, with the player's Resolution left on Auto, Medium and Low draw the scene at their `denseShare`
+// (core/sceneShare.ts). A Resolution the player chose is drawn as chosen at every level.
 import { Mesh, Node, Vec3 } from '../engine/api/index.ts';
 import { G } from '../state';
 import { QUALITY, QUALITY_ORDER, AUTO_QUALITY, type QualityLevel, type QualityPreset, type QualitySetting } from '../data/quality';
-import { setBloomShare, setRenderQuality, setResolutionShare, setShadowInTurns } from './renderer';
+import { resolutionNow, setBloomShare, setRenderQuality, setResolutionShare, setShadowInTurns } from './renderer';
+import type { Resolution } from './sceneShare';
 import { setParticleShare } from '../fx/particles';
 import { setMarksMost } from '../fx/marks';
 import { setFlameSteps } from '../world/fire';
@@ -339,25 +341,38 @@ export const heroDetailAtBoot = (): number => QUALITY[bootLevel()].heroDetail;
 /** The level the boot starts at, for what's decided before `initQuality` (the crest's blow, ui/crestBlow.ts). */
 export const levelAtBoot = (): QualityLevel => bootLevel();
 
-/** the player's Resolution, a share of the screen's pixels each way (its cookie, and the choices the menu offers) */
+/** the player's Resolution, a share of the screen's pixels each way (its cookie, and the shares the menu offers
+ *  beside Auto) */
 const RESOLUTION_COOKIE = 'last-stand-resolution';
 export const RESOLUTIONS = [1, 0.75, 0.5, 0.25] as const;
-let resolution = 1;
+/** the player's choice: a share of their own, or Auto, where nothing was chosen yet (a cookie from before Auto
+ *  holds a share, kept as chosen: 100% stays the whole screen) */
+let resolution: Resolution = 'auto';
 
-/** The player's Resolution: the share of the screen's pixels each way the scene renders. */
-export const resolutionSetting = (): number => resolution;
+/** `value` as a Resolution the menu offers: one of its shares, else Auto. */
+function asResolution(value: unknown): Resolution {
+  const share = Number(value);
+  return (RESOLUTIONS as readonly number[]).includes(share) ? share : 'auto';
+}
+
+/** The share of the screen's pixels each way the scene renders by the player's Resolution: their own, or on Auto
+ *  the level's on this screen (all of it, but on a dense screen held in the hand: core/sceneShare.ts). */
+export const resolutionSetting = (): number => resolutionNow();
+
+/** The player's Resolution as chosen: a share of their own, or Auto. */
+export const resolutionChoice = (): Resolution => resolution;
 
 /** The scene drawn at `share` of the screen's pixels each way, kept for the next visits: the player's own choice,
- *  apart from the quality level and Auto, which never touch it. */
-export function setResolution(share: number): void {
-  resolution = (RESOLUTIONS as readonly number[]).includes(share) ? share : 1;
+ *  which no quality level and never Auto's steps change. `'auto'` (or a share the menu doesn't offer) leaves it to
+ *  the level in use. */
+export function setResolution(share: Resolution): void {
+  resolution = asResolution(share);
   writeCookie(RESOLUTION_COOKIE, String(resolution));
   setResolutionShare(resolution);
 }
 
 export function initQuality(): void {
-  const kept = Number(readCookie(RESOLUTION_COOKIE));
-  resolution = (RESOLUTIONS as readonly number[]).includes(kept) ? kept : 1;
+  resolution = asResolution(readCookie(RESOLUTION_COOKIE));
   setResolutionShare(resolution);
   const saved = readCookie(COOKIE);
   setting = saved === 'auto' || isLevel(saved) ? saved : 'auto';
@@ -673,8 +688,9 @@ function median(values: number[]): number {
 /** Whether Auto has nothing left to lower: the last level (Very low). */
 const atBottom = (): boolean => level === QUALITY_ORDER[QUALITY_ORDER.length - 1];
 
-/** The level a step down from `l` goes to, the screen's own pixels kept (from play, "cut something else, not
- *  resolution"). */
+/** The level a step down from `l` goes to. A Resolution the player chose is kept by every step (from play, "cut
+ *  something else, not resolution"); left on Auto, a dense screen held in the hand draws each level's own share,
+ *  never more pixels a step down than the level above but at the last (`denseShare` in data/quality.ts). */
 const below = (l: QualityLevel): QualityLevel => QUALITY_ORDER[QUALITY_ORDER.indexOf(l) + 1];
 
 /** Whether Auto is trying the level above the settled one: its frames are Auto's trial, not the device's pace at its

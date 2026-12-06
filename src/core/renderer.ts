@@ -20,6 +20,8 @@ import { clamp, damp } from '../util';
 import { sortBlendedFrom, updateSeeThrough } from './seeThrough';
 import { builtOpening, fenceOpened, holeOpening, propsHideHim, propsOpening } from './heroHidden';
 import type { QualityPreset } from '../data/quality';
+import { screenIsDense } from './denseScreen';
+import { resolutionOf, sceneShareOf, SHARE_STEP, type Resolution } from './sceneShare';
 import { hdrCanvasMade, hdrLevels, initHdr } from './hdr';
 import { bloodMask, fitBloodMask } from './bloodEdges';
 import { ARMS_LAYER, WARM_LAYER, GHOST_COUNT_LAYER } from './layers';
@@ -345,8 +347,9 @@ export function frameRect(): FrameRect {
 export function holdScreenCanvas(_on: boolean | null): void {
   fitViewport();
 }
-/** the most pixels the scene renders: the quality's, and Auto's budget (core/quality.ts) */
-let pixelCap = Infinity;
+/** the share of a dense screen's pixels each way the level draws its scene at (its `denseShare`,
+ *  core/sceneShare.ts), where the player's Resolution is left on Auto */
+let levelShare = 1;
 /** the MSAA samples the quality level asks for, at one pixel per css px (`samplesOn` divides them by the screen's) */
 let askedSamples = 0;
 /**
@@ -367,10 +370,8 @@ function fitSamples(): void {
 }
 /** The MSAA samples the scene renders with now. */
 export const sceneSamples = (): number => sceneRT.samples;
+/** the most pixels the scene renders, a harness's (`--boot low@518400`, `useQuality` in core/quality.ts) */
 let pixelBudget = Infinity;
-/** a scene of fewer pixels than the screen's renders a share of its pixels each way rounded down to a multiple of
- *  this (a power of two: the share times the screen's pixels comes out the same whatever the OS's scaling) */
-const SHARE_STEP = 1 / 256;
 /**
  * The canvas's pixels per css px: the screen's own. What is rendered is counted in the screen's pixels, never by the
  * OS's scaling (a 4K screen at 300% is a window of 1280x720 css px, at 100% of 3840x2160: both render the same).
@@ -382,29 +383,28 @@ export function screenPixels(): number {
   const ratio = screenRatio();
   return Math.floor(window.innerWidth * ratio) * Math.floor(window.innerHeight * ratio);
 }
-/** The most pixels the scene renders now: the screen's, within the quality's and Auto's budget. */
-export const scenePixels = (): number =>
-  Math.min(screenPixels() * resolutionShare * resolutionShare, pixelCap, pixelBudget);
+/** The most pixels the scene renders now: the screen's at its Resolution, within a harness's budget. */
+export function scenePixels(): number {
+  const share = resolutionNow();
+  return Math.min(screenPixels() * share * share, pixelBudget);
+}
 /**
  * The player's Resolution (the pause menu's, `setResolution` in core/quality.ts): the share of the screen's pixels each
- * way the scene renders, 1 by default. A choice the player makes alone: no quality level and never Auto lowers it
- * (from play, "I want to run the game at full phone res"; and, for a device that still lagged at Very low, "resolution
- * reducing ... 100%, 75, 50 and so on").
+ * way the scene renders, or Auto, which leaves it to the level. A share the player chose is drawn as chosen at every
+ * level, 100% too (from play, "I want to run the game at full phone res"; and, for a device that still lagged at Very
+ * low, "resolution reducing ... 100%, 75, 50 and so on"). Auto is the whole screen but on a dense screen held in the
+ * hand, where a level may draw its scene at a share of its own (`levelShare`; core/sceneShare.ts says why and where).
  */
-let resolutionShare = 1;
-/** The share of the screen's pixels each way the scene renders: all of them, or as many as `scenePixels` gives. */
-function sceneShare(): number {
-  const most = Math.min(pixelCap, pixelBudget);
-  const screen = screenPixels() * resolutionShare * resolutionShare;
-  const budgeted = most >= screen ? 1 : Math.sqrt(most / screen);
-  const share = budgeted * resolutionShare;
-  if (share >= 1) return 1;
-  return Math.max(SHARE_STEP, Math.floor(share / SHARE_STEP) * SHARE_STEP);
-}
-/** The scene drawn at `share` of the screen's pixels each way (the player's Resolution), live: the scene's targets sized
- *  again, no shader changed. */
-export function setResolutionShare(share: number): void {
-  resolutionShare = Math.min(1, Math.max(SHARE_STEP, share));
+let resolutionChoice: Resolution = 1;
+/** The share of the screen's pixels each way the Resolution asks for now: the player's own, or on Auto the level's on
+ *  this screen. */
+export const resolutionNow = (): number => resolutionOf(resolutionChoice, levelShare, screenIsDense());
+/** The share of the screen's pixels each way the scene renders: the Resolution's, within a harness's budget. */
+const sceneShare = (): number => sceneShareOf(screenPixels(), resolutionNow(), pixelBudget);
+/** The scene drawn at `share` of the screen's pixels each way (the player's Resolution; `'auto'`: the level's), live:
+ *  the scene's targets sized again, no shader changed. */
+export function setResolutionShare(share: Resolution): void {
+  resolutionChoice = share === 'auto' ? share : Math.min(1, Math.max(SHARE_STEP, share));
   if (applySceneRatio()) fitSceneTarget();
 }
 /** The scene's pixels per css px (the last pass scales it up to the canvas). */
@@ -481,7 +481,7 @@ export function setRenderQuality(p: QualityPreset, budget = Infinity): void {
   bareLevel = p.bareLit;
   casterLeast = p.minCasterRadius;
   airCells = p.airCells;
-  pixelCap = p.pixels;
+  levelShare = p.denseShare;
   pixelBudget = budget;
   // (the canvas keeps the screen's pixels: the scene alone renders fewer)
   if (applySceneRatio()) fitSceneTarget();
@@ -1198,6 +1198,9 @@ export function render(): void {
   const renderBegan = perfClock.now();
   // a change the resize event missed: fit, and tell the rest of the page (UI scale...) too
   if (fitViewport()) window.dispatchEvent(new Event('resize'));
+  // (the scene's share alone changed with no event: Resolution's Auto on a screen that became dense or stopped being,
+  // a mouse plugged into a phone; the lab's device said after the boot)
+  else if (applySceneRatio()) fitSceneTarget();
   // (the grade's, handed to the engine below)
   grade.uniforms.uTime.value = G.time;
   grade.uniforms.uHurt.value = rig.hurt;

@@ -972,7 +972,10 @@ async function intoTheHall(lab: Lab): Promise<Phase> {
 /** The run the set-up starts left for the village, at the hour `options` asks for, the hero where it says. */
 async function setUpVillage(lab: Lab, options: PerfOptions): Promise<void> {
   const facing = options.facing * Math.PI / 180;
-  await lab.setup({ view: options.view, facing, gear: options.gear, fresh: Boolean(options.quality) });
+  // (its tunes set as a run's set-up sets them: left out, `perf --village --tune` measured the game untuned)
+  await lab.setup({
+    view: options.view, facing, gear: options.gear, fresh: Boolean(options.quality), tune: options.tune,
+  });
   if (options.hour !== undefined) holdHour(options.hour);
   await inVillage(lab, options.at ?? VILLAGE_SPOT, facing);
 }

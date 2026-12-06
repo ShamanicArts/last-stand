@@ -7,7 +7,7 @@
 // Its canary takes the bloom out and reads the frame broken down again: the bloom's passes must fall to under
 // `CANARY_MOST` of what they read, and the frame's passes found again with it. (Under three this read three's
 // timestamps, every render call named by what it drew; the engine replaced three's drawing, and they read nothing.)
-import type { Lab, Report } from './lab';
+import { setTunes, type Lab, type Report } from './lab';
 import type { BiomeId } from '../../../src/data/biomes';
 import type { QualityLevel } from '../../../src/data/quality';
 import type { ViewMode } from '../../../src/core/renderer';
@@ -111,7 +111,7 @@ function hourOf(command: PassesCommand): string {
 }
 
 export async function gpuPasses(lab: Lab, command: PassesCommand): Promise<Report> {
-  for (const [path, values] of Object.entries(command.tune)) window.__tune?.(path, values);
+  setTunes(command.tune);
   if (command.level) quality.useQuality(command.level);
   if (command.resolution !== undefined) quality.setResolution(command.resolution);
   await standAt(lab, command);

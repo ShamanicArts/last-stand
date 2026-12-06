@@ -35,7 +35,10 @@ import { isTouch } from './touch';
 import { perfHudSize, setPerfHudSize, type PerfHudSize } from './perfHud';
 import { netHudEnabled, setNetHud } from './netHud';
 import { battleLogEnabled, setBattleLog } from './battleLog';
-import { advancedSetting, qualitySetting, qualityLevel, resolutionSetting, setAdvanced, setQuality, setResolution } from '../core/quality';
+import {
+  advancedSetting, qualitySetting, qualityLevel, resolutionChoice, resolutionSetting, setAdvanced, setQuality,
+  setResolution,
+} from '../core/quality';
 import { colourPickerHtml, bindColourPicker, refreshColourPickers } from './colourPicker';
 import { readCookie, writeCookie } from '../core/cookies';
 import { gearGlow, setGearGlow } from '../core/materials';
@@ -273,13 +276,19 @@ export function initMenus(h: MenuHooks): void {
     renderHourOption();
   };
   document.querySelectorAll<HTMLElement>('#opt-quality button').forEach((b) => {
-    b.onclick = () => { sfx.click(); setQuality(b.dataset.q as QualitySetting); renderQualityOptions(); renderGearGlowOptions(); };
+    b.onclick = () => {
+      sfx.click();
+      setQuality(b.dataset.q as QualitySetting);
+      renderQualityOptions();
+      renderResolutionOptions();
+      renderGearGlowOptions();
+    };
   });
   document.querySelectorAll<HTMLElement>('#opt-resolution button').forEach((b) => {
     b.onclick = () => {
       sfx.click();
-      setResolution(Number(b.dataset.r));
-      recorder.mark(`resolution ${Math.round(resolutionSetting() * 100)}%`);
+      setResolution(b.dataset.r === 'auto' ? 'auto' : Number(b.dataset.r));
+      recorder.mark(`resolution ${resolutionChoice() === 'auto' ? 'auto, ' : ''}${shareShown()}`);
       renderResolutionOptions();
     };
   });
@@ -1463,11 +1472,16 @@ function renderPerfOptions(): void {
   document.querySelectorAll<HTMLElement>('#opt-perf button').forEach((b) => b.classList.toggle('active', b.dataset.perf === s));
 }
 
-/** The Resolution row: the share the scene renders at lit. */
+/** The share of the screen each way the Resolution draws the scene at now, as the menu and a trace's mark say it. */
+const shareShown = (): string => `${Math.round(resolutionSetting() * 100)}%`;
+
+/** The Resolution row: the player's choice lit, and Auto saying the share it draws at now (the level's on this
+ *  screen), as the Graphics row's Auto says its level. */
 function renderResolutionOptions(): void {
-  const share = resolutionSetting();
+  const choice = String(resolutionChoice());
   document.querySelectorAll<HTMLElement>('#opt-resolution button')
-    .forEach((b) => b.classList.toggle('active', Number(b.dataset.r) === share));
+    .forEach((b) => b.classList.toggle('active', b.dataset.r === choice));
+  $('#opt-resolution [data-r="auto"] small').textContent = choice === 'auto' ? `(${shareShown()})` : '';
 }
 
 function renderQualityOptions(): void {
@@ -1585,6 +1599,8 @@ export function showPause(v: boolean): void {
     $<HTMLInputElement>('#opt-net').checked = netHudEnabled();
     $<HTMLInputElement>('#opt-blog').checked = battleLogEnabled();
     renderQualityOptions();
+    // (Auto's share is the level's, which Auto may have stepped since the menu last showed)
+    renderResolutionOptions();
     renderGearGlowOptions();
     renderFloorTagsOptions();
     renderShakeOptions();

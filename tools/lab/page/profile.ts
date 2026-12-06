@@ -47,6 +47,8 @@ export interface ProfileCommand {
   hour?: number;
   /** a wave set off and let fill the arena first, as the run sends it (`perfWave.ts`) */
   wave?: number;
+  /** tunable values set first (`--tune`, and a `--device`'s own screen: `screenTunes` in node/devices.mjs) */
+  tune?: Record<string, number[]>;
 }
 
 

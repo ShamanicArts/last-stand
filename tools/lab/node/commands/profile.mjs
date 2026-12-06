@@ -1,7 +1,7 @@
 // `npm run lab -- profile`: its command line (help, options) and its work on a side (node/commands/AGENTS.md).
 import { DEVICES } from '../devices.mjs';
 import { labError } from '../errors.mjs';
-import { playAsDevice, qualityOf, asText, problemsIn, textWithSheetEach } from '../commandKit.mjs';
+import { playAsDevice, qualityOf, asText, problemsIn, textWithSheetEach, tunesFrom } from '../commandKit.mjs';
 import { SETUP_OPTIONS, COMMON_OPTIONS } from '../optionKit.mjs';
 
 /** `lab profile`, as the command line reads it and each side runs it (node/commands/AGENTS.md). */
@@ -66,6 +66,7 @@ export default {
       help: 'a part of its own, the frame drawn twice: it must read 1.6 times once; and the walk after a cancelled '
         + 'profile walked again with the game\'s frames held, which must read stuck',
     },
+    tune: SETUP_OPTIONS.tune,
     ...COMMON_OPTIONS,
   },
   check(options) {
@@ -91,6 +92,7 @@ export default {
         arrows: options.arrows === undefined ? undefined : Math.round(options.arrows),
         village: Boolean(options.village),
         hour: options.hour,
+        tune: options.tune === undefined ? undefined : tunesFrom(options.tune),
       };
       const result = await checkProfileSent(await side.command('profileHere', command), service);
       return result;

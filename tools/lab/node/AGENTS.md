@@ -35,6 +35,12 @@ end touch the same lines and conflict (`npm run check:sorted` holds the order; t
   time is waited for with the pair stepped together (`untilHall`, `pressBack`): the hall of heroes' screen came after
   its 180 frames on the lent laptops, Back was pressed on nothing, and "Host's lobby showed no name on its floor to
   drag from" failed there, on main too.
+- `devices.mjs`: a device is played at more pixels a css pixel than it has (its ratio times the square root of its
+  GPU's factor), so what the game decides by the screen's density it would decide wrong: `screenTunes` tells it the
+  device's own (`denseScreen.held`, `denseScreen.ratio`), which `playAsDevice` puts ahead of the command's tunes.
+  Each is led by `?`: a tune set only where the game has the tunable (`setTunes` in `page/lab.ts`), so an `--ab`
+  against a commit from before it still runs. Without them a phone played at Medium drew the whole inflated screen
+  where the phone draws 0.75 of its own each way (#1241; `test/sceneShare.test.mjs` holds both).
 - `gpuScripts.mjs`: the page scripts that watch the page's WebGPU devices, each serialized into the page (`PAGE_SCRIPTS`):
   `shaderCodes` keeps each shader module's code for `programs --cost` (the game keeps none), and every module made with
   the constants each pipeline gave it for `naga`, `gpuUse` the most of each

@@ -1,5 +1,6 @@
 // tools/lab scenecost: what each kind of work in the frame takes of the GPU, at a quality level's settings and the
-// screen's own pixels (the resolution is never what's cut: what each pixel costs is). The frame is drawn by the
+// screen's own pixels (what each pixel costs is what a level cuts; the share of a dense held screen Medium and Low
+// draw at, `denseShare`, is left out here, every pixel drawn). The frame is drawn by the
 // engine with each part taken out and put back in turns (`gpuTurns.ts`, timed by the engine's own clock), so a run's
 // load falls on both sides. Its parts are the engine's (`frameParts` in src/perf/sceneParts.ts, the profile's: the
 // point lights, the lamps, the sun's shadow, the lit shading against a plain colour, the bloom, the depth drawn
@@ -345,7 +346,7 @@ async function msaaLines(level: QualityLevel, draw: () => void, turns: { rounds:
 /** The level's settings, the scene rendering every pixel of the screen. */
 function atFullPixels(level: QualityLevel): string {
   useQuality(level);
-  renderer.setRenderQuality({ ...QUALITY[level], pixels: Infinity });
+  renderer.setRenderQuality({ ...QUALITY[level], denseShare: 1 });
   const size = renderer.sceneSize(new Vec2());
   return `the scene ${size.x}x${size.y} (${(size.x * size.y / 1e6).toFixed(2)} Mpx), ${QUALITY[level].label}'s other `
     + 'settings';

@@ -1810,14 +1810,29 @@ function holdTheChoice(kept: Set<Enemy>): void {
 }
 
 /** Sets the game's tunable values (`Fixture.tune`; src/core/tuning.ts), each by its path: whole lists first, then
- *  some of a list's numbers (`path[i,j]`, each to its one value) over what's set then. */
+ *  some of a list's numbers (`path[i,j]`, each to its one value) over what's set then. A path led by `?` is set
+ *  only where the game has it, and passed by where it hasn't: what the lab itself says of a device's own screen
+ *  (`screenTunes` in node/devices.mjs), which an A/B's other commit may be from before. */
 export function setTunes(tunes: Record<string, number[]>): void {
   const paths = Object.keys(tunes);
   if (!paths.length) return;
   if (!window.__tune) throw new Error('lab: --tune: this game has no tunable values');
   const some = paths.filter((path) => path.endsWith(']'));
-  for (const path of paths.filter((path) => !path.endsWith(']'))) window.__tune(path, tunes[path]);
+  for (const path of paths.filter((path) => !path.endsWith(']'))) {
+    if (!path.startsWith('?')) window.__tune(path, tunes[path]);
+    else if (hasTunable(path.slice(1))) window.__tune(path.slice(1), tunes[path]);
+  }
   for (const path of some) setSomeOf(path, tunes[path][0]);
+}
+
+/** Whether the game has the tunable value `path` names (reading one it hasn't throws). */
+function hasTunable(path: string): boolean {
+  try {
+    window.__tuned?.(path);
+    return Boolean(window.__tuned);
+  } catch {
+    return false;
+  }
 }
 
 /** Some of a tunable list's numbers set to `value` (`path[i,j]`: the list's path and the numbers' places). */

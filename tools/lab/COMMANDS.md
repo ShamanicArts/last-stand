@@ -479,8 +479,8 @@ line is At a glance below, made from its module; [`WRITING.md`](WRITING.md) how 
   no copy of the
   parts: it runs the game's, so it can't be run `--ab` against a commit from before it.
 - `scenecost`: what each kind of work in the scene pass takes of the GPU (`page/sceneCost.ts`), at a level's
-  settings (`--level`, low) and the screen's own pixels, whatever the level's cap: the resolution is never what's
-  cut, what a pixel costs is. The scene pass alone is drawn, each part taken out and put back in turns
+  settings (`--level`, low) and the screen's own pixels, whatever the level's share of a dense screen
+  (`denseShare`): it times what a pixel costs, not how many are drawn. The scene pass alone is drawn, each part taken out and put back in turns
   (`page/gpuTurns.ts`, `--rounds` of 6 renders a side): the point lights, their lighting where they reach (the
   lights put out of reach: the same programs, so the loop's own cost over them is left out; the most a shorter
   reach can save, 0.08 ms of the forest's 4.3 at 8.3 Mpx), their shadows, the sun's shadow, the

@@ -10,14 +10,16 @@
 // counts the wait (the phone's GPU read 24 ms with the CPU 1.5 times slower).
 
 /**
- * Each device: what it is, its screen as its reports give it (css px and pixel ratio), how many times this GPU's
- * work it does a frame (`gpu`), the page's work a frame its reports read (`pageWork`), the quality its Auto settles
- * on, and the reports its factors were set on.
+ * Each device: what it is, its screen as its reports give it (css px and pixel ratio), whether it's held in the hand
+ * (`held`: a phone's screen, which a level may draw at a share of where it's dense, src/core/sceneShare.ts), how
+ * many times this GPU's work it does a frame (`gpu`), the page's work a frame its reports read (`pageWork`), the
+ * quality its Auto settles on, and the reports its factors were set on.
  */
 export const DEVICES = {
   phone: {
     what: 'the owner\'s phone (Galaxy S25 Edge, Adreno 830), the installed app, cool',
     screen: { width: 832, height: 384, ratio: 3.75 },
+    held: true,
     gpu: 6,
     pageWork: '6 to 11 ms',
     quality: 'medium',
@@ -27,6 +29,7 @@ export const DEVICES = {
   'phone-hot': {
     what: 'the same phone after minutes of play, its GPU slowed down as it heats up',
     screen: { width: 832, height: 384, ratio: 3.75 },
+    held: true,
     gpu: 23,
     pageWork: '6 to 11 ms',
     quality: 'low',
@@ -36,6 +39,7 @@ export const DEVICES = {
   laptop: {
     what: 'a tester\'s laptop (AMD Radeon integrated graphics 0x15E7, Ryzen 5000) at 1440x900 and 200%',
     screen: { width: 1440, height: 731, ratio: 2 },
+    held: false,
     gpu: 25,
     pageWork: '8 to 16 ms',
     quality: 'low',
@@ -47,4 +51,16 @@ export const DEVICES = {
 export function screenPlaying(device) {
   const { width, height, ratio } = device.screen;
   return { width, height, ratio: Number((ratio * Math.sqrt(device.gpu)).toFixed(2)) };
+}
+
+/**
+ * The tunes (`--tune`'s text) that tell the game what a device's own screen is: whether it's held in the hand, and
+ * its own pixels a css pixel (`denseScreen` in src/core/denseScreen.ts). The page reads neither off the screen the
+ * device is played on: a desktop browser's pointer is a mouse, and the ratio here is the device's times the factor
+ * that loads this GPU. With them a level's share of a dense screen is the device's own share (a count of pixels in
+ * its place cut the played screen to a tenth of its pixels, where the phone drew 56%). Each is led by `?`, set only
+ * where the game has it: `--ab` plays the device on a commit from before the tunable too.
+ */
+export function screenTunes(device) {
+  return `?denseScreen.held=${device.held ? 1 : 0};?denseScreen.ratio=${device.screen.ratio}`;
 }

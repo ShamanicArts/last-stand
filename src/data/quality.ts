@@ -14,7 +14,7 @@ const SETTINGS = {
   /** the light in the air's cells across the view (`engine/air.ts`, Bulwark's gpu/volume.rs; 0: none): its cost is
    *  the grid's, not the screen's pixels. Very low draws its scene straight onto the screen, with no frame of light
    *  to lay it over */
-  airCells: { high: 160, medium: 64, low: 64, verylow: 0 },
+  airCells: { high: 160, medium: 96, low: 96, verylow: 0 },
   /** the share of the scene's pixels each way bloom draws at (`setBloomShare` in core/renderer.ts): Low's half,
    *  a quarter of the pixels (an S25 Edge's bloom was 6 ms of an 80 ms frame at full res) */
   // (0: no bloom at all, Very low's)
@@ -32,6 +32,14 @@ const SETTINGS = {
   /** whether the props sculpted for close looks are drawn coarser (the crypt's skulls: `setSkullDetail` in
    *  world/skull.ts) */
   coarseProps: { high: false, medium: false, low: true, verylow: true },
+  /** the share of the screen's pixels each way the scene is drawn at on a dense screen held in the hand, where the
+   *  player's Resolution is left on Auto (core/sceneShare.ts: a phone's of over three device pixels a css pixel, an
+   *  S25 Edge's 3120 by 1440 drawn at 2340 by 1080, 385 pixels an inch; the canvas, the labels and the panels keep
+   *  the screen's own). Every other screen is drawn whole at every level, and so is any screen at a Resolution the
+   *  player chose. Low's is Medium's, so no step down Auto's ladder draws more pixels than the level above it but
+   *  the last: Very low keeps the whole screen, where its scene is drawn straight onto it with no frame of light
+   *  between (`rust.direct`, src/engine/AGENTS.md), which a share of the screen would put back */
+  denseShare: { high: 1, medium: 0.75, low: 0.75, verylow: 1 },
   /** the rounds a skirt's cloth is draped over the limbs a frame (`setDrapeRounds` in entities/models/armor.ts) */
   drapeRounds: { high: 3, medium: 2, low: 2, verylow: 2 },
   /** whether the flames take the lite path (`setFlameSteps` in world/fire.ts): the nearest loop frame alone and no
@@ -51,7 +59,7 @@ const SETTINGS = {
    *  world/meadow.ts): twice, a quarter of the blades cover the ground as before, a quarter of the vertices shaded
    *  (on an S25 Edge at full res the grass was 21 ms of an 80 ms frame; Very low's four times, a sixteenth: a laptop's
    *  integrated GPU drew 5 frames a second over the shoulder, the grass 296k of its 534k triangles) */
-  grassSpread: { high: 1, medium: 1.5, low: 2, verylow: 4 },
+  grassSpread: { high: 1, medium: 2, low: 2, verylow: 4 },
   /** whether the grass's near blades are tufts of thin blades, each its own way (`setGrassTufts` in world/meadow.ts):
    *  three times their vertices, High's alone */
   grassTufts: { high: true, medium: false, low: false, verylow: false },
@@ -67,7 +75,7 @@ const SETTINGS = {
   lampReach: { high: 1, medium: 1, low: 0.7, verylow: 0.7 },
   lampShadows: { high: true, medium: true, low: false, verylow: false },
   /** the share of the thicket's leaf cards drawn (`setLeafShare` in world/culling.ts) */
-  leaves: { high: 1, medium: 0.75, low: 0.65, verylow: 0.5 },
+  leaves: { high: 1, medium: 1, low: 1, verylow: 0.5 },
   /** the most marks lying on the ground at once (`setMarksMost` in fx/marks.ts), the oldest lifted past it: a count
    *  alone, the lit shader the same (a pixel reads its cell's 16 at most whatever the count) */
   marks: { high: 512, medium: 256, low: 128, verylow: 64 },
@@ -79,11 +87,6 @@ const SETTINGS = {
   /** the share of the particles a burst, a puff of smoke or debris spawns (`setParticleShare` in fx/particles.ts):
    *  each is drawn over what's behind it, so fewer is less of the GPU's fill */
   particles: { high: 1, medium: 1, low: 1, verylow: 0.5 },
-  /** the most pixels the scene renders, counted on the screen (Infinity: all the screen's own); never by the OS's
-   *  scaling, which says nothing of what the hardware draws. Medium caps the 3D scene target at 2.55M px
-   *  (untouched on 1080p desktops; 2340x1080 = ~385 PPI on 3120x1440 flagship phones) while UI/HUD/overlays stay
-   *  at 100% native screen pixels via `resize_scene`, and Very low stays Infinity for its direct-to-screen path. */
-  pixels: { high: Infinity, medium: 2_550_000, low: Infinity, verylow: Infinity },
   /** the lit shading made plain on WebGPU (`setPlainLitOnWebGPU` in core/webgpu.ts): no surface maps (normal,
    *  roughness, metalness, occlusion), built without that code at the boot's level (each shadow read with one
    *  lookup there), a uniform's branch once the game shows. A quarter of a phone's frame (trace DM4B-R468). WebGL's
@@ -94,7 +97,7 @@ const SETTINGS = {
   plainSlipware: { high: false, medium: false, low: false, verylow: true },
   /** a co-op partner and a foe out of view or past the leg IK's range (`ikRange`) are posed one frame in this many,
    *  the time between given to that one (`Player.pose`, `Enemy.animate`); the local hero every frame */
-  poseEvery: { high: 1, medium: 2, low: 2, verylow: 2 },
+  poseEvery: { high: 1, medium: 1, low: 1, verylow: 2 },
   /** the floors' relief: the most steps down each view ray (core/parallax.ts), 0 = flat */
   relief: { high: 12, medium: 0, low: 0, verylow: 0 },
   /** whether the sun's (moon's) shadow is drawn every other frame, whatever the frame rate (`setShadowInTurns` in
@@ -120,7 +123,8 @@ export type QualityPreset = { label: string } & {
 };
 
 // (Very low is below Low, for a device that still lags there: from play, "a very low graphics mode, even lower than
-// low... all graphics reduced, effects that use less GPU processing"; the screen's pixels kept, as at every level)
+// low... all graphics reduced, effects that use less GPU processing"; the screen's pixels kept, a dense
+// phone's too: `denseShare`)
 const LABELS: Record<QualityLevel, string> = { high: 'High', medium: 'Medium', low: 'Low', verylow: 'Very low' };
 
 export const QUALITY_ORDER: QualityLevel[] = ['high', 'medium', 'low', 'verylow'];
@@ -134,7 +138,8 @@ export const QUALITY = Object.fromEntries(QUALITY_ORDER.map((level) => [level, {
 /**
  * Auto quality: a level down when the average FPS stays below `minFps` for `window` seconds (frames over 250 ms,
  * hitches, left out of it), the screen's own pixels kept at every level (from play, "I want to run the game at full
- * phone res, if we need to cut, we need to cut something else, not resolution"); or to Low at once after
+ * phone res, if we need to cut, we need to cut something else, not resolution"; but for a dense screen held in the
+ * hand with the Resolution left on Auto, which a level draws at its `denseShare`); or to Low at once after
  * `quickWindow` seconds whose middle frame is under `farBelow` of it (a hitch doesn't move the middle). A frame longer
  * than `longestFrame` s is no measure (a tab switch, a breakpoint). What the hardware holds is measured, never guessed
  * from the device or the OS's scaling. From play, a step at a time, 6 s each, a phone's first visit (Auto starting

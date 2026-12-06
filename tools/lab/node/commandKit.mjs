@@ -2,7 +2,7 @@
 // its problems, the sheets and pictures a command writes. Each command's own work is in node/commands/.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { DEVICES, screenPlaying } from './devices.mjs';
+import { DEVICES, screenPlaying, screenTunes } from './devices.mjs';
 import { labError } from './errors.mjs';
 import { REPO } from './paths.mjs';
 import { writeSheet } from './sheetImage.mjs';
@@ -23,7 +23,8 @@ export function fixtureFrom(options) {
 }
 
 /** `--tune`'s text as the values it sets, by their paths: `a.b=1,2;c.d=3` sets a.b to [1, 2] and c.d to [3], and
- *  `a.b[0,2]=5` the first and third of a.b's numbers to 5 (the page sets those after the whole lists). */
+ *  `a.b[0,2]=5` the first and third of a.b's numbers to 5 (the page sets those after the whole lists). A path led
+ *  by `?` is set only where the game has the tunable (`setTunes` in page/lab.ts). */
 export function tunesFrom(text) {
   const tunes = {};
   for (const part of text.split(';').filter(Boolean)) {
@@ -40,14 +41,16 @@ export function tunesFrom(text) {
 }
 
 /**
- * `--device`'s options filled in (`perf`): the screen its GPU is played on here, and its quality where it isn't
- * given. Its screen is the device's: it takes no `--screen`.
+ * `--device`'s options filled in (`perf`): the screen its GPU is played on here, its quality where it isn't
+ * given, and the tunes that say what its own screen is (before any `--tune` given, which may say otherwise). Its
+ * screen is the device's: it takes no `--screen`.
  */
 export function playAsDevice(options) {
   if (options.screen || options.screens) throw labError('--device: the screen is the device\'s; no --screen');
   const device = DEVICES[options.device];
   options.screen = screenPlaying(device);
   options.quality ??= device.quality;
+  options.tune = [screenTunes(device), options.tune].filter(Boolean).join(';');
 }
 
 /** the quality levels `--quality` names (src/data/quality.ts) */
